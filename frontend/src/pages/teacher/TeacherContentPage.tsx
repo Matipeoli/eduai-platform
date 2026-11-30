@@ -260,7 +260,7 @@ export function TeacherContentPage(): React.ReactElement {
       </div>
 
       <div className="grid xl:grid-cols-[2fr_1fr] gap-5">
-        <div className="flex flex-col gap-4.5">
+        <div className="flex flex-col gap-4">
           <Card>
             <CardHeader title="Seleccionar materia" />
             <div>
@@ -577,7 +577,7 @@ export function TeacherContentPage(): React.ReactElement {
 
         </div>
 
-        <aside>
+        <aside className="flex flex-col gap-4">
           <Card>
             <CardHeader title="Material del destino" />
             <div className="flex flex-col">

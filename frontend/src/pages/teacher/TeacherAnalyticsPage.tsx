@@ -212,7 +212,7 @@ export function TeacherAnalyticsPage(): React.ReactElement {
         />
       )}
 
-      <Card className="mb-4.5">
+      <Card className="mb-4">
         <CardHeader
           title="🔁 Errores conceptuales más frecuentes"
           action={<Tag color="blue">{periodo ? `Período ${periodo}` : "Todos los períodos"}</Tag>}
