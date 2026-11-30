@@ -24,7 +24,7 @@ export const NAV_BY_ROLE: Record<Role, NavSection[]> = {
       section: "Académico",
       items: [
         { icon: "dashboard", label: "Inicio", path: "/student" },
-        { icon: "courses", label: "Mis cursos", path: "/student/courses" },
+        { icon: "courses", label: "Mis materias", path: "/student/courses" },
         { icon: "assignments", label: "Entregas", path: "/student/assignments" },
         { icon: "progress", label: "Mis estadísticas", path: "/student/progress" },
         { icon: "messages", label: "Mensajes", path: "/student/messages" },
