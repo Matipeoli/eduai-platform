@@ -129,7 +129,7 @@ export function TeacherCorrectionsPage(): React.ReactElement {
 
       {isLoading && <p className="text-sm text-text-2">Cargando cola de correcciones…</p>}
 
-      <div className="grid xl:grid-cols-[2fr_1fr] gap-5">
+      <div className="grid xl:grid-cols-2 gap-5">
         <Card>
           <CardHeader title="Cola de entregas" />
           <div className="flex flex-col gap-2.5">
