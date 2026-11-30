@@ -122,7 +122,7 @@ export function StudentCourseDetailPage(): React.ReactElement {
         <Tag color="green">{course.progress}% cursado</Tag>
       </div>
 
-      <Card className="mb-4.5" style={{ borderLeft: `4px solid ${course.color}` }}>
+      <Card className="mb-4" style={{ borderLeft: `4px solid ${course.color}` }}>
         <div className="flex justify-between gap-4.5 items-center flex-wrap">
           <div className="max-w-2xl">
             <h3 className="font-display text-base mb-1">Aula de {course.name}</h3>
@@ -202,7 +202,7 @@ export function StudentCourseDetailPage(): React.ReactElement {
           </div>
         </Card>
 
-        <aside className="flex flex-col gap-4.5 min-w-0">
+        <aside className="flex flex-col gap-4 min-w-0">
           {chatExpandido && (
             <button
               type="button"

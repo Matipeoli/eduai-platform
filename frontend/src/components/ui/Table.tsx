@@ -1,7 +1,17 @@
 import React from "react";
 
-export function TableWrap({ children }: { children: React.ReactNode }): React.ReactElement {
-  return <div className="bg-surface border border-border rounded-lg overflow-hidden shadow-sm mb-5">{children}</div>;
+export function TableWrap({
+  children,
+  className = "",
+}: {
+  children: React.ReactNode;
+  className?: string;
+}): React.ReactElement {
+  return (
+    <div className={`bg-surface border border-border rounded-lg overflow-hidden shadow-sm mb-5 ${className}`}>
+      {children}
+    </div>
+  );
 }
 
 export function Table({ children, ariaLabel }: { children: React.ReactNode; ariaLabel?: string }): React.ReactElement {

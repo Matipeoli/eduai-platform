@@ -25,7 +25,7 @@ export function StudentCoursesPage(): React.ReactElement {
 
       {isLoading && <p className="text-sm text-text-2">Cargando materias…</p>}
 
-      <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4.5">
+      <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
         {(courses ?? []).map((c) => (
           <button
             key={c.id}

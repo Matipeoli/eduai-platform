@@ -147,9 +147,9 @@ export function StudentProgressPage(): React.ReactElement {
         )}
       </div>
 
-      <Card className="mb-4.5">
+      <Card className="mb-4">
         <CardHeader title="Detalle de calificaciones" />
-        <TableWrap>
+        <TableWrap className="p-4">
           <Table>
             <Thead>
               <tr>
@@ -190,7 +190,7 @@ export function StudentProgressPage(): React.ReactElement {
 
       <Card>
         <CardHeader title="Registro de asistencia" />
-        <TableWrap>
+        <TableWrap className="p-4">
           <Table>
             <Thead>
               <tr>
