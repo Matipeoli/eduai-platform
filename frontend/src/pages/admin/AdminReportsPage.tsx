@@ -91,7 +91,7 @@ export function AdminReportsPage(): React.ReactElement {
 
       {isLoading && <p className="text-sm text-text-2">Cargando reportes…</p>}
 
-      <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4.5">
+      <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
         {(reports ?? []).map((r) => (
           <Card key={r.type}>
             <div className="font-display text-sm font-bold text-text-1 mb-1">{r.title}</div>
