@@ -6,6 +6,7 @@ import { useScrollLock } from "../../hooks/useScrollLock";
 import type { ModoTutor } from "../../services/tutor.service";
 import type { CourseUnit } from "../../types/domain";
 import { limpiarMarkdown } from "../../utils/markdown";
+import { detalleEntregas, ETIQUETA_ENTREGAS, porcentajeEntregas } from "../../utils/entregas";
 import { Card, CardHeader } from "../../components/ui/Card";
 import { Tag } from "../../components/ui/Tag";
 import { Button } from "../../components/ui/Button";
@@ -119,7 +120,11 @@ export function StudentCourseDetailPage(): React.ReactElement {
           <h2 className="font-display text-[22px] font-extrabold text-text-1 tracking-tight mb-1">{course.name}</h2>
           <p className="text-[13px] text-text-2">{course.professor} · Aula virtual con unidades, clases y materiales</p>
         </div>
-        <Tag color="green">{course.progress}% cursado</Tag>
+        <span title={detalleEntregas(course)}>
+          <Tag color="green">
+            {ETIQUETA_ENTREGAS}: {porcentajeEntregas(course)}
+          </Tag>
+        </span>
       </div>
 
       <Card className="mb-4" style={{ borderLeft: `4px solid ${course.color}` }}>

@@ -1,5 +1,6 @@
 import type { Course, CourseMaterial, CourseUnit } from "../types/domain";
 import { api, apiUrl } from "./api";
+import { getDashboardAlumno, type DashboardAlumnoMateria } from "./dashboard.service";
 
 interface MateriaDto {
   id: string;
@@ -66,12 +67,27 @@ function colorDeMateria(id: string): string {
   return COLOR_PALETTE[h % COLOR_PALETTE.length];
 }
 
-function toCourseDto(m: MateriaDto): Course {
+type EntregasMateria = Pick<Course, "progress" | "activitiesDelivered" | "activitiesTotal">;
+
+const SIN_ENTREGAS: EntregasMateria = { progress: 0, activitiesDelivered: 0, activitiesTotal: 0 };
+
+/** Progreso de entregas por materia, tal como lo calcula el backend (el mismo dato que usa el Inicio). */
+async function entregasPorMateria(): Promise<Map<string, EntregasMateria>> {
+  const { materias } = await getDashboardAlumno();
+  return new Map(
+    materias.map((m: DashboardAlumnoMateria) => [
+      m.id,
+      { progress: m.progreso, activitiesDelivered: m.actividades_entregadas, activitiesTotal: m.actividades_total },
+    ])
+  );
+}
+
+function toCourseDto(m: MateriaDto, entregas: EntregasMateria = SIN_ENTREGAS): Course {
   return {
     id: m.id,
     name: m.nombre,
     professor: m.nivel_educativo,
-    progress: 0,
+    ...entregas,
     students: m.inscriptos,
     rating: "—",
     color: colorDeMateria(m.id),
@@ -90,8 +106,11 @@ function estadoUnidad(seccion: SeccionDto): CourseUnit["status"] {
 }
 
 export async function getCourses(): Promise<Course[]> {
-  const data = await api<{ materias: MateriaDto[] }>("/api/materias/mias");
-  return data.materias.filter((m) => m.activa).map(toCourseDto);
+  const [data, entregas] = await Promise.all([
+    api<{ materias: MateriaDto[] }>("/api/materias/mias"),
+    entregasPorMateria(),
+  ]);
+  return data.materias.filter((m) => m.activa).map((m) => toCourseDto(m, entregas.get(m.id)));
 }
 
 function toCourseMaterial(c: ContenidoDto): CourseMaterial {
@@ -125,9 +144,10 @@ function materialDePlanificacion(clase: ClaseArbolDto): CourseMaterial | null {
 
 export async function getCourseById(id: string): Promise<Course | undefined> {
   try {
-    const [respuesta, arbol] = await Promise.all([
+    const [respuesta, arbol, entregas] = await Promise.all([
       api<{ materia: MateriaDto }>(`/api/materias/${id}`),
       api<{ secciones: SeccionArbolDto[] }>(`/api/materias/${id}/contenidos`),
+      entregasPorMateria(),
     ]);
     const materia = respuesta.materia;
 
@@ -168,7 +188,7 @@ export async function getCourseById(id: string): Promise<Course | undefined> {
       id: materia.id,
       name: materia.nombre,
       professor: materia.nivel_educativo,
-      progress: 0,
+      ...(entregas.get(materia.id) ?? SIN_ENTREGAS),
       students: materia.inscriptos,
       rating: "—",
       color: colorDeMateria(materia.id),

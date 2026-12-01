@@ -35,7 +35,10 @@ export interface Course {
   id: string;
   name: string;
   professor: string;
+  /** % de actividades activas entregadas por el alumno (lo calcula el backend). */
   progress: number;
+  activitiesDelivered: number;
+  activitiesTotal: number;
   students: number;
   rating: string;
   color: string;

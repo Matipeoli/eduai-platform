@@ -9,6 +9,7 @@ import { ProgressBar } from "../../components/ui/ProgressBar";
 import { Tag } from "../../components/ui/Tag";
 import type { DashboardAlumnoMateria } from "../../services/dashboard.service";
 import { tasaAsistencia } from "../../utils/asistencia";
+import { detalleEntregas, ETIQUETA_ENTREGAS, porcentajeEntregas } from "../../utils/entregas";
 
 function formatDue(iso: string): string {
   const f = new Date(iso);
@@ -31,7 +32,6 @@ export function StudentDashboardPage(): React.ReactElement {
   const d = dashboard?.rol === "ALUMNO" ? dashboard.data : undefined;
   const upcoming = d?.proximasActividades ?? [];
   const asistencia = tasaAsistencia(d?.asistencia);
-  const progresoPorMateria = new Map((d?.materias ?? []).map((m) => [m.id, m.progreso]));
   const hoy = new Date().toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long" });
 
   return (
@@ -84,20 +84,18 @@ export function StudentDashboardPage(): React.ReactElement {
             }
           />
           <div className="flex flex-col gap-3.5">
-            {(courses ?? []).slice(0, 3).map((c) => {
-              const progreso = progresoPorMateria.get(c.id) ?? 0;
-              return (
-                <div key={c.id}>
-                  <div className="flex justify-between mb-1.5">
-                    <span className="font-semibold text-[13px]">{c.name}</span>
-                    <span className="text-xs text-text-3">
-                      <strong style={{ color: c.color }}>{progreso}%</strong>
-                    </span>
-                  </div>
-                  <ProgressBar value={progreso} color={c.color} />
+            {(courses ?? []).slice(0, 3).map((c) => (
+              <div key={c.id} title={detalleEntregas(c)}>
+                <div className="flex justify-between mb-1.5">
+                  <span className="font-semibold text-[13px]">{c.name}</span>
+                  <span className="text-xs text-text-3">
+                    {ETIQUETA_ENTREGAS} <strong style={{ color: c.color }}>{porcentajeEntregas(c)}</strong>
+                  </span>
                 </div>
-              );
-            })}
+                <ProgressBar value={c.progress} color={c.color} />
+                <div className="text-[11px] text-text-3 mt-1">{detalleEntregas(c)}</div>
+              </div>
+            ))}
             {(courses ?? []).length === 0 && (
               <div className="py-4 text-[12px] text-text-3 text-center">Todavía no tenés materias asignadas.</div>
             )}

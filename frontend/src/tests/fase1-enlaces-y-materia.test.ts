@@ -19,6 +19,9 @@ describe("materiales del alumno: la URL apunta al backend", () => {
   beforeEach(() => {
     apiMock.mockReset();
     apiMock.mockImplementation(async (ruta: string) => {
+      if (ruta === "/api/dashboard/alumno") {
+        return { materias: [{ id: "m1", progreso: 50, actividades_entregadas: 1, actividades_total: 2 }] };
+      }
       if (ruta === "/api/materias/m1") {
         return {
           materia: { id: "m1", nombre: "Redes", descripcion: null, nivel_educativo: "Terciario", activa: true, inscriptos: 3, created_at: "2026-01-01" },
@@ -74,6 +77,14 @@ describe("materiales del alumno: la URL apunta al backend", () => {
 
     expect(curso?.materiales.find((m) => m.id === "c3")?.url).toBe("https://cdn.ejemplo.com/a.pdf");
     expect(curso?.materiales.find((m) => m.id === "c2")?.url).toBeNull();
+  });
+
+  it("toma el progreso de entregas del backend (no un 0 fijo)", async () => {
+    const curso = await getCourseById("m1");
+
+    expect(curso?.progress).toBe(50);
+    expect(curso?.activitiesDelivered).toBe(1);
+    expect(curso?.activitiesTotal).toBe(2);
   });
 
   it("arma la jerarquía unidad → clases → archivos", async () => {

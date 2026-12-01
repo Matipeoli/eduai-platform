@@ -18,7 +18,10 @@ export interface DashboardAlumnoMateria {
   id: string;
   nombre: string;
   promedio: number | null;
+  /** % de actividades activas entregadas (0 si la materia no tiene actividades). */
   progreso: number;
+  actividades_entregadas: number;
+  actividades_total: number;
   /** Las notas mas recientes de la materia (como mucho 5), ya filtradas por el periodo elegido. */
   notas: DashboardNota[];
   total_notas: number;

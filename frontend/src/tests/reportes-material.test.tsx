@@ -118,6 +118,9 @@ describe("alumno: archivo no disponible o dañado (CU-A02 5A)", () => {
 
   it("la materia del alumno trae la disponibilidad que informa el servidor", async () => {
     apiMock.mockImplementation(async (ruta: string) => {
+      if (ruta === "/api/dashboard/alumno") {
+        return { materias: [{ id: "m1", progreso: 50, actividades_entregadas: 1, actividades_total: 2 }] };
+      }
       if (ruta === "/api/materias/m1") {
         return { materia: { id: "m1", nombre: "Redes", descripcion: null, nivel_educativo: "T", activa: true, inscriptos: 1, created_at: "2026-01-01" } };
       }

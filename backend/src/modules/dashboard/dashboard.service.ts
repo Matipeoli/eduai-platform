@@ -121,6 +121,8 @@ export async function dashboardAlumno(alumnoId: string, periodo?: string) {
       nombre: insc.materia.nombre,
       promedio: promedio !== null ? Math.round(promedio * 100) / 100 : null,
       progreso: progresoDe(insc.materia.id),
+      actividades_entregadas: entregadasPorMateria.get(insc.materia.id) ?? 0,
+      actividades_total: totalPorMateria.get(insc.materia.id) ?? 0,
       total_notas: propias.length,
       notas: propias.slice(0, NOTAS_POR_MATERIA).map((n) => ({
         id: n.id,
