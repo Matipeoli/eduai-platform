@@ -45,6 +45,15 @@ export async function crearUsuario(
   res.status(201).json({ usuario });
 }
 
+export async function emitirTokenRecuperacion(
+  req: Request<{ usuarioId: string }>,
+  res: Response
+): Promise<void> {
+  requireUser(req);
+  const resultado = await adminService.emitirTokenRecuperacion(req.params.usuarioId);
+  res.set("Cache-Control", "no-store").status(201).json(resultado);
+}
+
 export async function actualizarEstado(
   req: Request<{ usuarioId: string }, unknown, ActualizarEstadoInput>,
   res: Response
@@ -100,6 +109,15 @@ export async function asignarProfesor(
   res.status(201).json({ asignacion });
 }
 
+export async function desasignarProfesor(
+  req: Request<{ materiaId: string; profesorId: string }>,
+  res: Response
+): Promise<void> {
+  requireUser(req);
+  const asignacion = await adminService.desasignarProfesor(req.params.materiaId, req.params.profesorId);
+  res.json({ asignacion });
+}
+
 export async function listarClaves(
   req: Request<unknown, unknown, unknown, { materiaId?: string }>,
   res: Response
@@ -127,9 +145,15 @@ export async function revocarClave(
   res.json({ clave });
 }
 
+/** Filtros opcionales ?periodo=AAAA-1|AAAA-2 y ?materia_id=<uuid> (se validan al consultar). */
+function filtrosDeReporte(req: { query: Record<string, unknown> }): { periodo?: string; materia_id?: string } {
+  const texto = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+  return { periodo: texto(req.query.periodo), materia_id: texto(req.query.materia_id) };
+}
+
 export async function listarReportes(req: Request, res: Response): Promise<void> {
   requireUser(req);
-  const reports = await adminService.reportesAdmin();
+  const reports = await adminService.reportesAdmin(filtrosDeReporte(req));
   res.json({ reports });
 }
 
@@ -139,7 +163,7 @@ export async function exportarReporte(
 ): Promise<void> {
   requireUser(req);
   const formato = req.query.format === "pdf" ? "pdf" : "csv";
-  const resultado = await adminService.exportarReporte(req.params.type, formato);
+  const resultado = await adminService.exportarReporte(req.params.type, formato, filtrosDeReporte(req));
   res.json(resultado);
 }
 
@@ -147,4 +171,25 @@ export async function estadoLicencia(req: Request, res: Response): Promise<void>
   requireUser(req);
   const estado = await adminService.obtenerEstadoLicencia();
   res.json(estado);
+}
+
+export async function desmatricular(
+  req: Request<{ materiaId: string; alumnoId: string }>,
+  res: Response
+): Promise<void> {
+  requireUser(req);
+  res.json(await adminService.desmatricular(req.params.materiaId, req.params.alumnoId));
+}
+
+export async function desmatricularTodos(
+  req: Request<{ materiaId: string }>,
+  res: Response
+): Promise<void> {
+  requireUser(req);
+  res.json(await adminService.desmatricularTodos(req.params.materiaId));
+}
+
+export async function metricasDeExito(req: Request, res: Response): Promise<void> {
+  requireUser(req);
+  res.json(await adminService.metricasDeExito());
 }

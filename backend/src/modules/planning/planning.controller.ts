@@ -1,7 +1,8 @@
 import { Request, Response } from "express";
 import * as planningService from "./planning.service";
-import type { UpsertPlanningInput } from "./planning.schemas";
+import type { MaterialDesdeContenidoInput, UpsertPlanningInput } from "./planning.schemas";
 import { AppError } from "../../middlewares/error";
+import { nombreArchivoUtf8 } from "../../utils/nombreArchivo";
 
 function requireUser(req: Request) {
   if (!req.user) {
@@ -15,7 +16,7 @@ export async function listarPlanning(
   res: Response
 ): Promise<void> {
   const user = requireUser(req);
-  const items = await planningService.listarPlanning(req.params.materiaId, user.id);
+  const items = await planningService.listarPlanning(req.params.materiaId, user.id, user.rol);
   res.json({ items });
 }
 
@@ -46,7 +47,21 @@ export async function subirMaterial(
     req.params.materiaId,
     req.params.fecha,
     user.id,
-    { buffer: archivo.buffer, nombreOriginal: archivo.originalname }
+    { buffer: archivo.buffer, nombreOriginal: nombreArchivoUtf8(archivo.originalname) }
+  );
+  res.status(201).json({ item });
+}
+
+export async function asignarMaterialDesdeContenido(
+  req: Request<{ materiaId: string; fecha: string }, unknown, MaterialDesdeContenidoInput>,
+  res: Response
+): Promise<void> {
+  const user = requireUser(req);
+  const item = await planningService.asignarMaterialDesdeContenido(
+    req.params.materiaId,
+    req.params.fecha,
+    req.body.contenido_id,
+    user.id
   );
   res.status(201).json({ item });
 }

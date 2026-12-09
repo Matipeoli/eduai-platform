@@ -1,9 +1,20 @@
+import { calcularPromediosPorMateria } from "../notas/notas.service";
 import type { Rol } from "@prisma/client";
 import { prisma } from "../../config/prisma";
 import { AppError } from "../../middlewares/error";
 
-export async function dashboardAlumno(alumnoId: string) {
-  const [inscripciones, materias, notas, asistencias, pendientes, alertas] = await Promise.all([
+/** Cuantas notas recientes por materia muestra el panel del alumno (el resto esta en «Mi progreso»). */
+const NOTAS_POR_MATERIA = 5;
+
+/** Período académico (YYYY-1 / YYYY-2) al que pertenece una fecha de clase. */
+function periodoDeFecha(fecha: Date): string {
+  const anio = fecha.getUTCFullYear();
+  const mes = fecha.getUTCMonth() + 1;
+  return `${anio}-${mes <= 6 ? 1 : 2}`;
+}
+
+export async function dashboardAlumno(alumnoId: string, periodo?: string) {
+  const [inscripciones, materias, notas, asistencias, actividades, alertas] = await Promise.all([
     prisma.inscripcion.count({ where: { alumno_id: alumnoId } }),
     prisma.inscripcion.findMany({
       where: { alumno_id: alumnoId },
@@ -14,38 +25,94 @@ export async function dashboardAlumno(alumnoId: string) {
     }),
     prisma.nota.findMany({
       where: { alumno_id: alumnoId },
-      select: { materia_id: true, calificacion: true, periodo: true },
-    }),
-    prisma.asistencia.groupBy({
-      by: ["estado"],
-      where: { alumno_id: alumnoId },
-      _count: { _all: true },
-    }),
-    prisma.entrega.count({
-      where: {
-        alumno_id: alumnoId,
-        publicado: false,
+      select: {
+        id: true,
+        materia_id: true,
+        calificacion: true,
+        periodo: true,
+        categoria_id: true,
+        evaluacion: true,
+        registrado_en: true,
+        categoria: { select: { nombre: true } },
       },
+    }),
+    prisma.asistencia.findMany({
+      where: { alumno_id: alumnoId },
+      select: { estado: true, fecha_clase: true },
+    }),
+    // Actividades activas de las materias del alumno, con su entrega (si existe).
+    prisma.actividad.findMany({
+      where: { activo: true, seccion: { materia: { inscripciones: { some: { alumno_id: alumnoId } } } } },
+      select: {
+        id: true,
+        nombre: true,
+        fecha_limite: true,
+        seccion: { select: { materia: { select: { id: true, nombre: true } } } },
+        entregas: { where: { alumno_id: alumnoId }, select: { id: true }, take: 1 },
+      },
+      orderBy: { fecha_limite: "asc" },
     }),
     prisma.alertaRiesgoAcademico.count({
       where: { alumno_id: alumnoId, activa: true },
     }),
   ]);
 
-  const notaPorMateria = new Map<string, number[]>();
-  for (const n of notas) {
-    const arr = notaPorMateria.get(n.materia_id) ?? [];
-    arr.push(n.calificacion.toNumber());
-    notaPorMateria.set(n.materia_id, arr);
+  const periodos = [...new Set(notas.map((n) => n.periodo))].sort();
+  const notasFiltradas = periodo ? notas.filter((n) => n.periodo === periodo) : notas;
+  const asistenciasFiltradas = periodo
+    ? asistencias.filter((a) => periodoDeFecha(a.fecha_clase) === periodo)
+    : asistencias;
+
+  // Promedio ponderado por categorias de cada materia (o simple si la materia no definio categorias).
+  const promedioPorMateria = await calcularPromediosPorMateria(
+    notasFiltradas.map((n) => ({
+      materia_id: n.materia_id,
+      categoria_id: n.categoria_id,
+      calificacion: n.calificacion.toNumber(),
+    }))
+  );
+
+  const totalPorMateria = new Map<string, number>();
+  const entregadasPorMateria = new Map<string, number>();
+  const proximasActividades: {
+    id: string;
+    nombre: string;
+    materia: string;
+    fecha_limite: Date;
+  }[] = [];
+
+  for (const a of actividades) {
+    const materiaId = a.seccion.materia.id;
+    totalPorMateria.set(materiaId, (totalPorMateria.get(materiaId) ?? 0) + 1);
+    if (a.entregas.length > 0) {
+      entregadasPorMateria.set(materiaId, (entregadasPorMateria.get(materiaId) ?? 0) + 1);
+    } else {
+      proximasActividades.push({
+        id: a.id,
+        nombre: a.nombre,
+        materia: a.seccion.materia.nombre,
+        fecha_limite: a.fecha_limite,
+      });
+    }
   }
+
+  const progresoDe = (materiaId: string): number => {
+    const total = totalPorMateria.get(materiaId) ?? 0;
+    return total === 0 ? 0 : Math.round(((entregadasPorMateria.get(materiaId) ?? 0) / total) * 100);
+  };
 
   let promedioGlobal = 0;
   let promPeriodoActual: number | null = null;
 
+  // Notas propias agrupadas por materia (las mas recientes primero), respetando el filtro de periodo.
+  const notasPorMateria = new Map<string, typeof notasFiltradas>();
+  for (const n of [...notasFiltradas].sort((a, b) => b.registrado_en.getTime() - a.registrado_en.getTime())) {
+    notasPorMateria.set(n.materia_id, [...(notasPorMateria.get(n.materia_id) ?? []), n]);
+  }
+
   const materiasResumen = materias.map((insc) => {
-    const valores = notaPorMateria.get(insc.materia_id) ?? [];
-    const promedio =
-      valores.length > 0 ? valores.reduce((a, b) => a + b, 0) / valores.length : null;
+    const propias = notasPorMateria.get(insc.materia_id) ?? [];
+    const promedio = promedioPorMateria.get(insc.materia_id)?.promedio ?? null;
     if (promedio !== null) {
       promedioGlobal += promedio;
     }
@@ -53,6 +120,17 @@ export async function dashboardAlumno(alumnoId: string) {
       id: insc.materia.id,
       nombre: insc.materia.nombre,
       promedio: promedio !== null ? Math.round(promedio * 100) / 100 : null,
+      progreso: progresoDe(insc.materia.id),
+      actividades_entregadas: entregadasPorMateria.get(insc.materia.id) ?? 0,
+      actividades_total: totalPorMateria.get(insc.materia.id) ?? 0,
+      total_notas: propias.length,
+      notas: propias.slice(0, NOTAS_POR_MATERIA).map((n) => ({
+        id: n.id,
+        evaluacion: n.evaluacion || "Calificación del período",
+        categoria: n.categoria?.nombre ?? null,
+        calificacion: n.calificacion.toNumber(),
+        fecha: n.registrado_en,
+      })),
     };
   });
 
@@ -62,29 +140,37 @@ export async function dashboardAlumno(alumnoId: string) {
       promedioGlobal = promedioGlobal / conPromedio.length;
     }
 
-    const notasPeriodo = notas.filter((n) => n.periodo === PERIODO_ACTUAL);
+    const notasPeriodo = notasFiltradas.filter((n) => n.periodo === (periodo ?? PERIODO_ACTUAL));
     if (notasPeriodo.length > 0) {
       promPeriodoActual =
         notasPeriodo.reduce((a, b) => a + b.calificacion.toNumber(), 0) / notasPeriodo.length;
     }
   }
 
-  const asistencia = asistencias.map((a) => ({
-    estado: a.estado,
-    count: a._count._all,
+  const asistenciaConteo = new Map<string, number>();
+  for (const a of asistenciasFiltradas) {
+    asistenciaConteo.set(a.estado, (asistenciaConteo.get(a.estado) ?? 0) + 1);
+  }
+
+  const asistencia = [...asistenciaConteo.entries()].map(([estado, count]) => ({
+    estado,
+    count,
   }));
 
   return {
     rol: "ALUMNO",
+    periodos,
+    periodo: periodo ?? null,
     resumen: {
       materias: inscripciones,
-      entregasPendientes: pendientes,
+      entregasPendientes: proximasActividades.length,
       alertasActivas: alertas,
       promedioGlobal: Math.round(promedioGlobal * 100) / 100,
       promedioPeriodoActual: promPeriodoActual !== null ? Math.round(promPeriodoActual * 100) / 100 : null,
     },
     materias: materiasResumen,
     asistencia,
+    proximasActividades: proximasActividades.slice(0, 5),
   };
 }
 
@@ -167,9 +253,9 @@ export async function dashboardProfesor(usuarioId: string) {
   };
 }
 
-export async function dashboard(usuarioId: string, rol: Rol) {
+export async function dashboard(usuarioId: string, rol: Rol, periodo?: string) {
   if (rol === "ALUMNO") {
-    return dashboardAlumno(usuarioId);
+    return dashboardAlumno(usuarioId, periodo);
   }
   if (rol === "PROFESOR") {
     return dashboardProfesor(usuarioId);

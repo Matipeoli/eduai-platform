@@ -4,9 +4,16 @@ import { useDashboard } from "../../hooks/useDashboard";
 import { Card, CardHeader } from "../../components/ui/Card";
 import { StatCard } from "../../components/ui/StatCard";
 import { ProgressBar } from "../../components/ui/ProgressBar";
+import { useBranding } from "../../contexts/BrandingContext";
+import { SuccessMetricsCard } from "../../components/admin/SuccessMetricsCard";
+import { TutorLatencyCard } from "../../components/teacher/TutorLatencyCard";
+
+/** Plural de cada rol tal como se muestra (no se arma agregando una «s»: «profesors» no existe). */
+const ROL_PLURAL: Record<string, string> = { ALUMNO: "Alumnos", PROFESOR: "Profesores", ADMIN: "Administradores" };
 
 export function AdminDashboardPage(): React.ReactElement {
   const { user } = useAuth();
+  const branding = useBranding();
   const { data: dashboard } = useDashboard(user?.role);
 
   const d = dashboard?.rol === "ADMIN" ? dashboard.data : undefined;
@@ -17,7 +24,7 @@ export function AdminDashboardPage(): React.ReactElement {
     <div>
       <div className="mb-6">
         <h2 className="font-display text-[22px] font-extrabold text-text-1 tracking-tight mb-1">Panel institucional</h2>
-        <p className="text-[13px] text-text-2">IES Santa Fe · Vista general del sistema</p>
+        <p className="text-[13px] text-text-2">{branding.nombre ? `${branding.nombre} · ` : ""}Vista general del sistema</p>
       </div>
 
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
@@ -34,7 +41,7 @@ export function AdminDashboardPage(): React.ReactElement {
             {(d?.resumen.usuarios ?? []).map((u) => (
               <div key={u.rol}>
                 <div className="flex justify-between mb-1.5">
-                  <span className="font-semibold text-[13px] capitalize">{u.rol.toLowerCase()}s</span>
+                  <span className="font-semibold text-[13px]">{ROL_PLURAL[u.rol] ?? u.rol}</span>
                   <span className="text-xs text-text-3">
                     <strong style={{ color: "#003d7a" }}>{u.count}</strong>
                   </span>
@@ -74,6 +81,11 @@ export function AdminDashboardPage(): React.ReactElement {
             </div>
           </div>
         </Card>
+      </div>
+
+      <div className="grid lg:grid-cols-2 gap-5 mt-5">
+        <SuccessMetricsCard />
+        <TutorLatencyCard />
       </div>
     </div>
   );

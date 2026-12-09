@@ -14,6 +14,7 @@ import { Tag } from "../../components/ui/Tag";
 import { Button } from "../../components/ui/Button";
 import { InfoBox } from "../../components/ui/InfoBox";
 import { RubricFormModal, errorDeFormulario } from "../../components/teacher/RubricFormModal";
+import { EVALUATIONS_AREA_TABS, TeacherAreaTabs } from "../../components/teacher/TeacherAreaTabs";
 import { apiErrorMessage } from "../../services/api";
 import type { Rubric } from "../../types/domain";
 import type { RubricInput } from "../../services/corrections.service";
@@ -63,10 +64,12 @@ export function TeacherCorrectionsPage(): React.ReactElement {
   useEffect(() => {
     if (selected) {
       setGrade(selected.aiGrade !== "—" ? selected.aiGrade : "");
-      setFeedback(selected.aiFeedback);
+      setFeedback(selected.aiGrade !== "—" ? selected.aiFeedback : "");
       setPublished(false);
       setAiError(null);
     }
+    // Solo se reinicia al cambiar de entrega: un refetch no debe pisar lo que el docente edita.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.id]);
 
   const handlePublish = (): void => {
@@ -122,9 +125,11 @@ export function TeacherCorrectionsPage(): React.ReactElement {
         <Tag color="red">{queue?.length ?? 0} entregas pendientes</Tag>
       </div>
 
+      <TeacherAreaTabs tabs={EVALUATIONS_AREA_TABS} />
+
       {isLoading && <p className="text-sm text-text-2">Cargando cola de correcciones…</p>}
 
-      <div className="grid xl:grid-cols-[2fr_1fr] gap-5">
+      <div className="grid xl:grid-cols-2 gap-5">
         <Card>
           <CardHeader title="Cola de entregas" />
           <div className="flex flex-col gap-2.5">
@@ -181,21 +186,33 @@ export function TeacherCorrectionsPage(): React.ReactElement {
               <div className="px-3 py-2.5 bg-surface-2 rounded text-[13px] text-text-1 mb-3.5 border border-border max-h-24 overflow-y-auto">
                 {selected.submission}
               </div>
+              {selected.fileUrl && (
+                <a
+                  href={selected.fileUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 -mt-1.5 mb-3.5 text-[13px] font-semibold text-primary hover:underline"
+                >
+                  📎 {selected.fileName ?? "Abrir archivo entregado"} · ver / descargar
+                </a>
+              )}
 
               <div className="text-xs font-bold text-info mb-1.5 uppercase tracking-wide">🤖 Feedback auto-generado por IA</div>
               <div className="px-3 py-2.5 bg-blue-50 rounded text-[13px] text-text-1 mb-3.5 border border-blue-200">{selected.aiFeedback}</div>
 
-              {!correctWithAi.isSuccess && (
-                <Button
-                  fullWidth
-                  variant="ghost"
-                  className="justify-center mb-3.5"
-                  onClick={handleAiCorrection}
-                  disabled={correctWithAi.isPending}
-                >
-                  {correctWithAi.isPending ? "Corrigiendo con IA…" : "🤖 Volver a corregir con IA"}
-                </Button>
-              )}
+              <Button
+                fullWidth
+                variant="ghost"
+                className="justify-center mb-3.5"
+                onClick={handleAiCorrection}
+                disabled={correctWithAi.isPending}
+              >
+                {correctWithAi.isPending
+                  ? "Corrigiendo con IA…"
+                  : selected.aiGrade === "—"
+                    ? "🤖 Corregir con IA"
+                    : "🤖 Volver a corregir con IA"}
+              </Button>
               {aiError && <InfoBox variant="error">{aiError}</InfoBox>}
 
               <div className="mb-3.5">
@@ -242,6 +259,11 @@ export function TeacherCorrectionsPage(): React.ReactElement {
               {primaryRubric && (
                 <div className="border-t border-border mt-4.5 pt-4">
                   <div className="font-bold text-[13px] text-text-1 mb-2.5">📋 Rúbrica asociada: {primaryRubric.name}</div>
+                  {primaryRubric.levels.length > 0 && (
+                    <div className="text-[11px] text-text-2 mb-2">
+                      Niveles: {primaryRubric.levels.map((l) => `${l.name} (${l.score}%)`).join(" · ")}
+                    </div>
+                  )}
                   {criteria.map((c) => (
                     <div key={c.name} className="flex justify-between items-start py-1.5 border-b border-border last:border-0 gap-3">
                       <div>
@@ -288,6 +310,7 @@ export function TeacherCorrectionsPage(): React.ReactElement {
                       <div className="text-[13px] font-semibold text-text-1">{r.name}</div>
                       <div className="text-[11px] text-text-3">
                         {r.criteriaCount} criterios · {r.activitiesCount} actividades
+                        {r.levels.length > 0 && ` · ${r.levels.length} niveles`}
                       </div>
                     </div>
                     <div className="flex gap-1">

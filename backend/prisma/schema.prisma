@@ -84,6 +84,7 @@ enum TipoNotificacion {
   FEEDBACK
   ALERTA
   MENSAJE
+  SISTEMA
 }
 
 enum EstadoPlanningClase {
@@ -104,13 +105,18 @@ model Usuario {
 
   perfilProfesor Profesor?
   sesiones       Sesion[]
+  tokensRecuperacion TokenRecuperacion[]
   inscripciones  Inscripcion[]
   entregas       Entrega[]
   sesionesIa     SesionIA[]
+  sesionesAsistenteDocente SesionAsistenteDocente[]
   notas          Nota[]
   asistencias    Asistencia[]
   alertasRiesgo  AlertaRiesgoAcademico[]
   notificaciones Notificacion[]
+  accesosContenido AccesoContenido[]
+  reportesContenido ReporteContenido[]
+  intentosSimulacro IntentoSimulacro[]
   conversaciones ConversacionMiembro[]
   mensajesEnviados MensajeDirecto[]
   broadcastsEnviados MensajeBroadcast[]
@@ -146,6 +152,22 @@ model Sesion {
   @@map("sesiones")
 }
 
+// Enlaces de recuperación de contraseña: se guarda solo el hash del token (como en `sesiones`),
+// vencen y sirven una única vez.
+model TokenRecuperacion {
+  id         String    @id @default(uuid()) @db.Uuid
+  usuario_id String    @db.Uuid
+  token_hash String    @unique @db.VarChar(255)
+  expires_at DateTime
+  usado_at   DateTime?
+  created_at DateTime  @default(now())
+
+  usuario Usuario @relation(fields: [usuario_id], references: [id], onDelete: Cascade)
+
+  @@index([usuario_id])
+  @@map("tokens_recuperacion")
+}
+
 // ─────────────────────── MATERIAS y INSCRIPCIONES ────────────────────
 model Materia {
   id              String   @id @default(uuid()) @db.Uuid
@@ -162,13 +184,16 @@ model Materia {
   secciones           Seccion[]
   rubricas            Rubrica[]
   sesionesIa          SesionIA[]
+  sesionesAsistenteDocente SesionAsistenteDocente[]
   preguntasFrecuentes PreguntaFrecuente[]
   notas               Nota[]
+  categorias_nota     CategoriaNota[]
   asistencias         Asistencia[]
   analyticsComprension AnalyticsComprensionTema[]
   alertasRiesgo       AlertaRiesgoAcademico[]
   erroresDudas        ErrorDudaFrecuente[]
   planning            PlanningClase[]
+  intentosSimulacro   IntentoSimulacro[]
 
   @@map("materias")
 }
@@ -233,6 +258,7 @@ model Seccion {
 
   materia      Materia                    @relation(fields: [materia_id], references: [id])
   contenidos   Contenido[]
+  clases       PlanningClase[]
   actividades  Actividad[]
   analyticsComprension AnalyticsComprensionTema[]
   erroresDudas ErrorDudaFrecuente[]
@@ -243,6 +269,7 @@ model Seccion {
 model Contenido {
   id                String       @id @default(uuid()) @db.Uuid
   seccion_id        String       @db.Uuid
+  clase_id          String?      @db.Uuid
   tipo              TipoContenido
   titulo            String       @db.VarChar(200)
   texto_contenido   String?
@@ -254,9 +281,68 @@ model Contenido {
   created_at        DateTime     @default(now())
   updated_at        DateTime     @updatedAt
 
-  seccion Seccion @relation(fields: [seccion_id], references: [id])
+  seccion  Seccion           @relation(fields: [seccion_id], references: [id])
+  clase    PlanningClase?    @relation(fields: [clase_id], references: [id], onDelete: SetNull)
+  accesos  AccesoContenido[]
+  reportes ReporteContenido[]
 
+  @@index([clase_id])
   @@map("contenidos")
+}
+
+/// CU-A02: cada vez que un alumno abre un material queda registrado para las estadisticas del docente.
+model AccesoContenido {
+  id           String   @id @default(uuid()) @db.Uuid
+  contenido_id String   @db.Uuid
+  alumno_id    String   @db.Uuid
+  accedido_en  DateTime @default(now())
+
+  contenido Contenido @relation(fields: [contenido_id], references: [id], onDelete: Cascade)
+  alumno    Usuario   @relation(fields: [alumno_id], references: [id])
+
+  @@index([contenido_id])
+  @@index([alumno_id, accedido_en])
+  @@map("accesos_contenido")
+}
+
+/// CU-A02 (5A): un alumno avisa que un archivo no abre o esta danado. Uno por alumno y material.
+model ReporteContenido {
+  id           String    @id @default(uuid()) @db.Uuid
+  contenido_id String    @db.Uuid
+  alumno_id    String    @db.Uuid
+  motivo       String?   @db.VarChar(300)
+  reportado_en DateTime  @default(now())
+  // null = abierto. Cuando el docente lo resuelve se completa; un nuevo reporte del alumno lo reabre.
+  resuelto_en  DateTime?
+
+  contenido Contenido @relation(fields: [contenido_id], references: [id], onDelete: Cascade)
+  alumno    Usuario   @relation(fields: [alumno_id], references: [id])
+
+  @@unique([contenido_id, alumno_id])
+  @@index([contenido_id])
+  @@map("reportes_contenido")
+}
+
+/// CU-A11: simulacro corregido por el tutor, guardado en el historial del alumno.
+model IntentoSimulacro {
+  id            String   @id @default(uuid()) @db.Uuid
+  alumno_id     String   @db.Uuid
+  materia_id    String   @db.Uuid
+  titulo        String   @db.VarChar(200)
+  dificultad    String   @db.VarChar(20)
+  puntaje       Decimal  @db.Decimal(4, 2)
+  correctas     Int
+  parciales     Int
+  incorrectas   Int
+  sin_responder Int
+  detalle       Json     @db.JsonB
+  creado_en     DateTime @default(now())
+
+  alumno  Usuario @relation(fields: [alumno_id], references: [id])
+  materia Materia @relation(fields: [materia_id], references: [id])
+
+  @@index([alumno_id, materia_id, creado_en])
+  @@map("intentos_simulacro")
 }
 
 // ─────────────────────── ACTIVIDADES y CORRECCIÓN ────────────────────
@@ -267,6 +353,8 @@ model Rubrica {
   nombre      String   @db.VarChar(200)
   descripcion String?
   criterios   Json     @db.JsonB
+  // Niveles de desempeno ([{nombre, puntaje}], de mejor a peor). null = sin niveles: la IA califica como siempre.
+  niveles     Json?    @db.JsonB
   created_at  DateTime @default(now())
   updated_at  DateTime @updatedAt
 
@@ -280,6 +368,7 @@ model Rubrica {
 model Actividad {
   id                  String        @id @default(uuid()) @db.Uuid
   seccion_id          String        @db.Uuid
+  clase_id            String?       @db.Uuid
   rubrica_id          String?       @db.Uuid
   nombre              String        @db.VarChar(200)
   consigna            String
@@ -293,9 +382,12 @@ model Actividad {
   updated_at          DateTime      @updatedAt
 
   seccion  Seccion   @relation(fields: [seccion_id], references: [id])
+  clase    PlanningClase? @relation(fields: [clase_id], references: [id], onDelete: SetNull)
   rubrica  Rubrica?  @relation(fields: [rubrica_id], references: [id])
   entregas Entrega[]
+  notas    Nota[]
 
+  @@index([clase_id])
   @@map("actividades")
 }
 
@@ -351,12 +443,44 @@ model MensajeIA {
   tokens_prompt       Int?
   tokens_respuesta    Int?
   tiempo_respuesta_ms Int?
+  /// Tiempo hasta que el alumno ve el primer texto de la respuesta (objetivo: menos de 3 s).
+  primer_token_ms     Int?
   creado_en           DateTime     @default(now())
 
   sesion SesionIA @relation(fields: [sesion_id], references: [id])
 
   @@index([sesion_id])
   @@map("mensajes_ia")
+}
+
+model SesionAsistenteDocente {
+  id          String      @id @default(uuid()) @db.Uuid
+  profesor_id String      @db.Uuid
+  materia_id  String      @db.Uuid
+  titulo      String?     @db.VarChar(200)
+  iniciada_en DateTime    @default(now())
+  cerrada_en  DateTime?
+
+  profesor Usuario                    @relation(fields: [profesor_id], references: [id])
+  materia  Materia                    @relation(fields: [materia_id], references: [id])
+  mensajes MensajeAsistenteDocente[]
+
+  @@index([profesor_id, materia_id])
+  @@map("sesiones_asistente_docente")
+}
+
+model MensajeAsistenteDocente {
+  id         String      @id @default(uuid()) @db.Uuid
+  sesion_id  String      @db.Uuid
+  rol        RolMensajeIA
+  contenido  String
+  sources    Json?
+  creado_en  DateTime    @default(now())
+
+  sesion SesionAsistenteDocente @relation(fields: [sesion_id], references: [id], onDelete: Cascade)
+
+  @@index([sesion_id])
+  @@map("mensajes_asistente_docente")
 }
 
 model PreguntaFrecuente {
@@ -379,17 +503,42 @@ model Nota {
   materia_id    String   @db.Uuid
   profesor_id   String   @db.Uuid
   periodo       String   @db.VarChar(100)
+  // Nombre de la evaluacion ("Parcial 1", nombre del TP). Vacio en las notas por periodo anteriores.
+  evaluacion    String   @default("") @db.VarChar(200)
+  categoria_id  String?  @db.Uuid
+  // Si viene de una actividad, la nota queda ligada a ella (una por alumno y actividad).
+  actividad_id  String?  @db.Uuid
   calificacion  Decimal  @db.Decimal(5, 2)
   observaciones String?
   registrado_en DateTime @default(now())
   editado_en    DateTime?
 
-  alumno   Usuario  @relation(fields: [alumno_id], references: [id])
-  materia  Materia  @relation(fields: [materia_id], references: [id])
-  profesor Profesor @relation(fields: [profesor_id], references: [id])
+  alumno    Usuario         @relation(fields: [alumno_id], references: [id])
+  materia   Materia         @relation(fields: [materia_id], references: [id])
+  profesor  Profesor        @relation(fields: [profesor_id], references: [id])
+  categoria CategoriaNota?  @relation(fields: [categoria_id], references: [id], onDelete: SetNull)
+  actividad Actividad?      @relation(fields: [actividad_id], references: [id], onDelete: SetNull)
 
-  @@unique([alumno_id, materia_id, periodo])
+  @@unique([alumno_id, actividad_id])
+  @@index([alumno_id, materia_id, periodo])
+  @@index([categoria_id])
   @@map("notas")
+}
+
+// Categorias de calificacion de una materia (TP, Parcial, Final...) con su peso en la nota final.
+model CategoriaNota {
+  id         String   @id @default(uuid()) @db.Uuid
+  materia_id String   @db.Uuid
+  nombre     String   @db.VarChar(80)
+  peso       Decimal  @db.Decimal(5, 2)
+  orden      Int      @default(0)
+  created_at DateTime @default(now())
+
+  materia Materia @relation(fields: [materia_id], references: [id], onDelete: Cascade)
+  notas   Nota[]
+
+  @@unique([materia_id, nombre])
+  @@map("categorias_nota")
 }
 
 model Asistencia {
@@ -417,7 +566,8 @@ model AnalyticsComprensionTema {
   seccion_id        String?  @db.Uuid
   total_consultas   Int
   total_errores     Int
-  nivel_comprension Decimal  @db.Decimal(4, 2)
+  // null = todavia sin evaluar: el tutor cuenta consultas pero no mide comprension por si solo.
+  nivel_comprension Decimal? @db.Decimal(4, 2)
   periodo           String   @db.VarChar(50)
   actualizado_en    DateTime @default(now())
 
@@ -483,6 +633,7 @@ model Notificacion {
 model PlanningClase {
   id          String              @id @default(uuid()) @db.Uuid
   materia_id  String              @db.Uuid
+  seccion_id  String?             @db.Uuid
   fecha_clase DateTime            @db.Date
   titulo      String              @db.VarChar(200)
   contenido   String?
@@ -495,7 +646,11 @@ model PlanningClase {
   updated_at  DateTime            @updatedAt
 
   materia Materia @relation(fields: [materia_id], references: [id])
+  seccion Seccion? @relation(fields: [seccion_id], references: [id], onDelete: SetNull)
+  contenidos Contenido[]
+  actividades Actividad[]
 
+  @@index([seccion_id])
   @@unique([materia_id, fecha_clase])
   @@map("planning_clases")
 }

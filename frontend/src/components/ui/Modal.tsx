@@ -5,11 +5,13 @@ export function Modal({
   onClose,
   title,
   children,
+  wide = false,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   children: React.ReactNode;
+  wide?: boolean;
 }): React.ReactElement | null {
   if (!open) return null;
 
@@ -21,11 +23,11 @@ export function Modal({
       aria-label={title}
       onClick={onClose}
     >
-      <div className="bg-surface rounded-lg shadow-lg max-w-md w-full max-h-[80vh] overflow-y-auto relative" onClick={(e) => e.stopPropagation()}>
+      <div className={`bg-surface rounded-lg shadow-lg w-full max-h-[85vh] overflow-y-auto relative ${wide ? "max-w-3xl" : "max-w-md"}`} onClick={(e) => e.stopPropagation()}>
         <button
           onClick={onClose}
           aria-label="Cerrar"
-          className="absolute top-3.5 right-3.5 w-7.5 h-7.5 bg-surface-2 border border-border rounded-md flex items-center justify-center text-text-2 hover:bg-danger-light hover:text-danger transition-colors"
+          className="absolute top-3.5 right-3.5 w-8 h-8 bg-surface-2 border border-border rounded-md flex items-center justify-center text-text-2 hover:bg-danger-light hover:text-danger transition-colors"
         >
           ×
         </button>

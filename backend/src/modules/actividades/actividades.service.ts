@@ -1,9 +1,12 @@
+import { rubricaParaIA, validarDescriptores, type CriterioRubrica, type NivelDesempeno } from "./rubricas";
 import path from "node:path";
-import type { Prisma, Rol } from "@prisma/client";
+import { Prisma, type Rol } from "@prisma/client";
 import { prisma } from "../../config/prisma";
 import { corregirEntregaIA } from "../../config/aiClient";
+import { logger } from "../../config/logger";
 import { guardarArchivo } from "../../config/storage";
 import { AppError } from "../../middlewares/error";
+import { nombreArchivoUtf8 } from "../../utils/nombreArchivo";
 import { crearNoLeidas } from "../notificaciones/notificaciones.service";
 import {
   obtenerInscripcion,
@@ -108,9 +111,10 @@ export async function listarPorMateria(materiaId: string, usuarioId: string, rol
 
     const actividades = await prisma.actividad.findMany({
       where: { seccion: { materia_id: materiaId } },
-      include: {
-        seccion: { select: { id: true, nombre: true, tipo: true } },
-        rubrica: { select: { id: true, nombre: true } },
+    include: {
+      seccion: { select: { id: true, nombre: true, tipo: true } },
+      clase: { select: { id: true, titulo: true, fecha_clase: true } },
+      rubrica: { select: { id: true, nombre: true } },
         _count: { select: { entregas: true } },
       },
       orderBy: { created_at: "asc" },
@@ -157,13 +161,25 @@ export async function listarPorMateria(materiaId: string, usuarioId: string, rol
             archivo_nombre: entrega.archivo_nombre,
             entregado_en: entrega.entregado_en,
             publicado: entrega.publicado,
-            calificacion_final: entrega.calificacion_final?.toNumber() ?? null,
-            feedback_final: entrega.feedback_final,
+            // La nota y el feedback son del alumno solo cuando el docente los publica.
+            calificacion_final: entrega.publicado ? (entrega.calificacion_final?.toNumber() ?? null) : null,
+            feedback_final: entrega.publicado ? entrega.feedback_final : null,
           }
         : null,
       estado_entrega: !entrega ? "PENDIENTE" : entrega.publicado ? "PUBLICADA" : "ENVIADA",
     };
   });
+}
+
+async function validarClaseDeSeccion(materiaId: string, seccionId: string, claseId: string | null | undefined) {
+  if (!claseId) return;
+  const clase = await prisma.planningClase.findUnique({
+    where: { id: claseId },
+    select: { materia_id: true, seccion_id: true },
+  });
+  if (!clase || clase.materia_id !== materiaId || clase.seccion_id !== seccionId) {
+    throw new AppError(400, "La clase no pertenece a la unidad seleccionada");
+  }
 }
 
 export async function crear(materiaId: string, input: CrearActividadInput, usuarioId: string) {
@@ -179,6 +195,8 @@ export async function crear(materiaId: string, input: CrearActividadInput, usuar
     throw new AppError(400, "La seccion no pertenece a esta materia");
   }
 
+  await validarClaseDeSeccion(materiaId, input.seccion_id, input.clase_id);
+
   if (input.rubrica_id) {
     const rubrica = await prisma.rubrica.findUnique({ where: { id: input.rubrica_id } });
 
@@ -187,9 +205,16 @@ export async function crear(materiaId: string, input: CrearActividadInput, usuar
     }
   }
 
+  // CU-P03 (E1): no se publica una actividad que ya nace vencida. (Mas adelante el docente si
+  // puede mover la fecha al pasado para cerrar la entrega.)
+  if (input.fecha_limite.getTime() <= Date.now()) {
+    throw new AppError(400, "La fecha limite no puede estar en el pasado");
+  }
+
   const actividad = await prisma.actividad.create({
     data: {
       seccion_id: input.seccion_id,
+      clase_id: input.clase_id ?? null,
       rubrica_id: input.rubrica_id ?? null,
       nombre: input.nombre,
       consigna: input.consigna,
@@ -202,6 +227,7 @@ export async function crear(materiaId: string, input: CrearActividadInput, usuar
     },
     include: {
       seccion: { select: { id: true, nombre: true, tipo: true } },
+      clase: { select: { id: true, titulo: true, fecha_clase: true } },
       rubrica: { select: { id: true, nombre: true } },
     },
   });
@@ -234,9 +260,26 @@ export async function actualizar(
     throw new AppError(403, "No tenes acceso a esta materia");
   }
 
+  const seccionId = input.seccion_id ?? actividad.seccion_id;
+  if (input.seccion_id && input.seccion_id !== actividad.seccion_id) {
+    const seccion = await prisma.seccion.findUnique({ where: { id: input.seccion_id } });
+    if (!seccion || seccion.materia_id !== materiaId) {
+      throw new AppError(400, "La seccion no pertenece a esta materia");
+    }
+  }
+  await validarClaseDeSeccion(materiaId, seccionId, input.clase_id);
+  const claseData =
+    input.clase_id !== undefined
+      ? { clase_id: input.clase_id }
+      : input.seccion_id && input.seccion_id !== actividad.seccion_id
+        ? { clase_id: null }
+        : {};
+
   const actualizada = await prisma.actividad.update({
     where: { id: actividadId },
     data: {
+      seccion_id: input.seccion_id,
+      ...claseData,
       nombre: input.nombre,
       consigna: input.consigna,
       tipo: input.tipo,
@@ -249,6 +292,7 @@ export async function actualizar(
     },
     include: {
       seccion: { select: { id: true, nombre: true, tipo: true } },
+      clase: { select: { id: true, titulo: true, fecha_clase: true } },
       rubrica: { select: { id: true, nombre: true } },
       _count: { select: { entregas: true } },
     },
@@ -283,12 +327,21 @@ export async function eliminar(actividadId: string, usuarioId: string) {
   return { eliminada: true };
 }
 
+/** CU-A03 (A4): pasada la fecha limite no se aceptan entregas ni archivos nuevos. */
+function exigirPlazoAbierto(actividad: { fecha_limite: Date }) {
+  if (actividad.fecha_limite && actividad.fecha_limite.getTime() < Date.now()) {
+    throw new AppError(409, "El plazo de entrega de esta actividad ya vencio. Contactá al docente para pedir una extension");
+  }
+}
+
 export async function enviar(actividadId: string, alumnoId: string, input: EnviarEntregaInput) {
   const actividad = await obtenerActividadODefecto(actividadId);
 
   if (!actividad.activo) {
     throw new AppError(409, "La actividad fue archivada por el docente y no admite nuevas entregas");
   }
+
+  exigirPlazoAbierto(actividad);
 
   const materiaId = await obtenerMateriaDeSeccion(actividad.seccion_id);
 
@@ -340,6 +393,8 @@ export async function enviar(actividadId: string, alumnoId: string, input: Envia
     )
   );
 
+  corregirAutomaticamente(entrega, actividad, materiaId);
+
   return toEntregaDto(entrega);
 }
 
@@ -354,6 +409,8 @@ export async function subirArchivoEntrega(
     throw new AppError(409, "La actividad fue archivada por el docente y no admite nuevas entregas");
   }
 
+  exigirPlazoAbierto(actividad);
+
   const materiaId = await obtenerMateriaDeSeccion(actividad.seccion_id);
 
   const inscripcion = await obtenerInscripcion(materiaId, alumnoId);
@@ -362,7 +419,8 @@ export async function subirArchivoEntrega(
     throw new AppError(403, "No estas inscripto a esta materia");
   }
 
-  const formato = path.extname(archivo.originalname).replace(".", "").toLowerCase();
+  const nombreOriginal = nombreArchivoUtf8(archivo.originalname);
+  const formato = path.extname(nombreOriginal).replace(".", "").toLowerCase();
 
   if (actividad.formatos_permitidos) {
     const permitidos = actividad.formatos_permitidos
@@ -375,7 +433,7 @@ export async function subirArchivoEntrega(
     }
   }
 
-  const guardado = await guardarArchivo(archivo.buffer, archivo.originalname);
+  const guardado = await guardarArchivo(archivo.buffer, nombreOriginal);
 
   return {
     archivo_url: guardado.url,
@@ -524,6 +582,7 @@ function toRubricaDto(rubrica: {
   nombre: string;
   descripcion: string | null;
   criterios: Prisma.JsonValue;
+  niveles?: Prisma.JsonValue | null;
   _count: { actividades: number };
 }) {
   return {
@@ -531,6 +590,7 @@ function toRubricaDto(rubrica: {
     nombre: rubrica.nombre,
     descripcion: rubrica.descripcion,
     criterios: rubrica.criterios as object,
+    niveles: (rubrica.niveles as object | null | undefined) ?? null,
     actividades: rubrica._count.actividades,
   };
 }
@@ -553,6 +613,7 @@ export async function crearRubrica(
       nombre: input.nombre,
       descripcion: input.descripcion,
       criterios: input.criterios as Prisma.InputJsonValue,
+      ...(input.niveles ? { niveles: input.niveles as Prisma.InputJsonValue } : {}),
     },
     include: { _count: { select: { actividades: true } } },
   });
@@ -569,12 +630,24 @@ export async function actualizarRubrica(
 
   await exigirAccesoAMateria(rubrica.materia_id, usuarioId);
 
+  // Si llega solo una de las dos partes, la consistencia (descriptores vs niveles) se revisa contra
+  // lo que ya estaba guardado: asi no queda una rubrica con descriptores de un nivel que ya no existe.
+  const criteriosFinales = (input.criterios ?? rubrica.criterios) as CriterioRubrica[];
+  const nivelesFinales = (input.niveles === undefined ? rubrica.niveles : input.niveles) as NivelDesempeno[] | null;
+  validarDescriptores(criteriosFinales, nivelesFinales);
+
   const actualizada = await prisma.rubrica.update({
     where: { id: rubricaId },
     data: {
       nombre: input.nombre,
       descripcion: input.descripcion,
       criterios: (input.criterios as Prisma.InputJsonValue) ?? undefined,
+      niveles:
+        input.niveles === undefined
+          ? undefined
+          : input.niveles === null
+            ? Prisma.DbNull
+            : (input.niveles as Prisma.InputJsonValue),
     },
     include: { _count: { select: { actividades: true } } },
   });
@@ -603,9 +676,57 @@ export async function eliminarRubrica(rubricaId: string, usuarioId: string) {
 }
 
 /**
- * CU-A07: le pide al ai-service una correccion sugerida contra la rubrica de la actividad
- * y guarda el resultado como borrador. No publica: el docente sigue teniendo que
- * revisarla y publicarla desde la cola de correcciones.
+ * Pide al ai-service una correccion contra la rubrica de la actividad y la guarda como
+ * borrador (no publica). Compartida por la correccion manual del docente y la automatica
+ * que se dispara al recibir una entrega.
+ */
+async function generarBorradorIA(
+  entrega: { id: string; respuesta_texto: string | null; respuesta_codigo: string | null; archivo_nombre: string | null },
+  actividad: Awaited<ReturnType<typeof obtenerActividadODefecto>>,
+  materiaId: string
+) {
+  const contenido = [entrega.respuesta_texto, entrega.respuesta_codigo]
+    .filter((texto): texto is string => Boolean(texto?.trim()))
+    .join("\n\n");
+
+  if (!contenido && !entrega.archivo_nombre) {
+    throw new AppError(422, "La entrega no tiene contenido para corregir");
+  }
+
+  // La rubrica de la actividad manda; si no tiene, se deja que el ai-service use la suya.
+  const rubrica = actividad.rubrica_id
+    ? await prisma.rubrica.findUnique({ where: { id: actividad.rubrica_id } })
+    : null;
+
+  const { rubrica: criterios, niveles } = rubricaParaIA(rubrica);
+
+  const resultado = await corregirEntregaIA({
+    subject_id: materiaId,
+    material_id: actividad.id,
+    consigna: actividad.consigna,
+    entrega: contenido || `[entrega adjunta: ${entrega.archivo_nombre}]`,
+    rubrica: criterios,
+    niveles,
+  });
+
+  if (!resultado) {
+    throw new AppError(502, "El servicio de IA no pudo corregir la entrega. Reintenta en unos segundos.");
+  }
+
+  return prisma.entrega.update({
+    where: { id: entrega.id },
+    data: {
+      calificacion_ia: resultado.calificacion,
+      feedback_ia: resultado.feedback,
+      revision_tipo: "IA",
+    },
+    include: { alumno: { select: { id: true, nombre: true, email: true } } },
+  });
+}
+
+/**
+ * CU-A07: correccion sugerida por IA a pedido del docente. Queda como borrador: el
+ * docente sigue teniendo que revisarla y publicarla desde la cola de correcciones.
  */
 export async function corregirConIA(entregaId: string, usuarioId: string) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entregaId)) {
@@ -628,46 +749,91 @@ export async function corregirConIA(entregaId: string, usuarioId: string) {
 
   await exigirAccesoAMateria(materiaId, usuarioId);
 
-  const contenido = [entrega.respuesta_texto, entrega.respuesta_codigo]
-    .filter((texto): texto is string => Boolean(texto?.trim()))
-    .join("\n\n");
-
-  if (!contenido && !entrega.archivo_nombre) {
-    throw new AppError(422, "La entrega no tiene contenido para corregir");
-  }
-
-  // La rubrica de la actividad manda; si no tiene, se deja que el ai-service use la suya.
-  const rubrica = actividad.rubrica_id
-    ? await prisma.rubrica.findUnique({ where: { id: actividad.rubrica_id } })
-    : null;
-
-  const criterios = (rubrica?.criterios as { nombre: string; peso: number; esperado?: string }[] | undefined) ?? [];
-
-  const resultado = await corregirEntregaIA({
-    subject_id: actividad.seccion_id,
-    material_id: actividad.id,
-    consigna: actividad.consigna,
-    entrega: contenido || `[entrega adjunta: ${entrega.archivo_nombre}]`,
-    rubrica: criterios.map((c) => ({
-      nombre: c.nombre,
-      peso: c.peso,
-      esperado: c.esperado ?? "",
-    })),
-  });
-
-  if (!resultado) {
-    throw new AppError(502, "El servicio de IA no pudo corregir la entrega. Reintenta en unos segundos.");
-  }
-
-  const corregida = await prisma.entrega.update({
-    where: { id: entregaId },
-    data: {
-      calificacion_ia: resultado.calificacion,
-      feedback_ia: resultado.feedback,
-      revision_tipo: "IA",
-    },
-    include: { alumno: { select: { id: true, nombre: true, email: true } } },
-  });
+  const corregida = await generarBorradorIA(entrega, actividad, materiaId);
 
   return toEntregaDto(corregida);
+}
+
+/**
+ * Correccion automatica: al recibir una entrega se le deja un borrador de IA para que el
+ * docente lo encuentre ya cargado en la cola. Corre sin bloquear al alumno y nunca falla
+ * el envio: si la IA no responde, el docente puede pedirla a mano.
+ */
+/**
+ * CU-P05: la correccion automatica de una actividad de opcion multiple es numerica (10 si eligio
+ * la opcion correcta, 0 si no). Queda como borrador: el docente la revisa y la publica.
+ */
+async function calificarOpcionMultiple(
+  entrega: { id: string; respuesta_texto: string | null },
+  actividad: { opciones_mc: unknown }
+) {
+  const opciones = Array.isArray(actividad.opciones_mc)
+    ? (actividad.opciones_mc as { texto?: string; correcta?: boolean }[])
+    : [];
+  const correcta = opciones.find((o) => o.correcta);
+
+  if (!correcta?.texto || !entrega.respuesta_texto) return;
+
+  const acerto = entrega.respuesta_texto.trim() === correcta.texto.trim();
+
+  await prisma.entrega.update({
+    where: { id: entrega.id },
+    data: {
+      calificacion_ia: acerto ? 10 : 0,
+      feedback_ia: acerto
+        ? "Respuesta correcta."
+        : `Respuesta incorrecta. La opción correcta era: "${correcta.texto}".`,
+      revision_tipo: "IA",
+    },
+  });
+}
+
+function corregirAutomaticamente(
+  entrega: Parameters<typeof generarBorradorIA>[0] & { publicado: boolean },
+  actividad: Parameters<typeof generarBorradorIA>[1],
+  materiaId: string
+): void {
+  if (entrega.publicado) return;
+
+  // Opcion multiple: se corrige sola comparando con la opcion correcta, no necesita rubrica ni IA.
+  if (actividad.tipo === "MULTIPLE_CHOICE") {
+    void calificarOpcionMultiple(entrega, actividad).catch((err) => {
+      logger.warn({ err, entregaId: entrega.id }, "No se pudo corregir la opcion multiple");
+    });
+    return;
+  }
+
+  // CU-A03 (A6): sin rubrica no hay correccion automatica; queda para revision manual.
+  if (!actividad.rubrica_id) return;
+
+  void generarBorradorIA(entrega, actividad, materiaId).catch((err) => {
+    logger.warn({ err, entregaId: entrega.id }, "Correccion automatica con IA no disponible");
+  });
+}
+
+/**
+ * CU-A07: registra que el alumno abrio el feedback publicado de su entrega. Es la base de la
+ * metrica de adopcion del proyecto (actividades con feedback revisado por el alumno >= 60%).
+ */
+export async function marcarFeedbackRevisado(entregaId: string, alumnoId: string) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entregaId)) {
+    throw new AppError(404, "Entrega no encontrada");
+  }
+
+  const entrega = await prisma.entrega.findUnique({ where: { id: entregaId } });
+
+  // Se responde 404 tambien cuando la entrega es de otro alumno: no se revela que existe.
+  if (!entrega || entrega.alumno_id !== alumnoId) {
+    throw new AppError(404, "Entrega no encontrada");
+  }
+
+  if (!entrega.publicado) {
+    throw new AppError(409, "El feedback todavia no fue publicado");
+  }
+
+  if (!entrega.feedback_revisado_alumno) {
+    await prisma.entrega.update({ where: { id: entregaId }, data: { feedback_revisado_alumno: true } });
+  }
+
+  return { revisado: true };
 }

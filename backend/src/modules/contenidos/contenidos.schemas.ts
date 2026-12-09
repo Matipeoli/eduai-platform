@@ -10,6 +10,11 @@ export const crearContenidoSchema = z.object({
   archivo_nombre: z.string().max(255).optional(),
   archivo_formato: z.string().max(20).optional(),
   archivo_tamano_kb: z.number().int().nonnegative().optional(),
+  clase_id: z.string().uuid("clase invalida").nullable().optional(),
+});
+
+export const reportarContenidoSchema = z.object({
+  motivo: z.string().trim().max(300, "El motivo es muy largo (maximo 300 caracteres)").optional(),
 });
 
 export const actualizarContenidoSchema = crearContenidoSchema.partial();

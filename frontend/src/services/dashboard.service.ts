@@ -6,14 +6,38 @@ export interface DashboardResumenComun {
   alertasActivas: number;
 }
 
+export interface DashboardNota {
+  id: string;
+  evaluacion: string;
+  categoria: string | null;
+  calificacion: number;
+  fecha: string;
+}
+
+export interface DashboardAlumnoMateria {
+  id: string;
+  nombre: string;
+  promedio: number | null;
+  /** % de actividades activas entregadas (0 si la materia no tiene actividades). */
+  progreso: number;
+  actividades_entregadas: number;
+  actividades_total: number;
+  /** Las notas mas recientes de la materia (como mucho 5), ya filtradas por el periodo elegido. */
+  notas: DashboardNota[];
+  total_notas: number;
+}
+
 export interface DashboardAlumno {
   rol: "ALUMNO";
+  periodos: string[];
+  periodo: string | null;
   resumen: DashboardResumenComun & {
     promedioGlobal: number;
     promedioPeriodoActual: number | null;
   };
-  materias: { id: string; nombre: string; promedio: number }[];
+  materias: DashboardAlumnoMateria[];
   asistencia: { estado: string; count: number }[];
+  proximasActividades: { id: string; nombre: string; materia: string; fecha_limite: string }[];
 }
 
 export interface DashboardProfesor {
@@ -40,8 +64,9 @@ export interface DashboardAdmin {
   };
 }
 
-export function getDashboardAlumno(): Promise<DashboardAlumno> {
-  return api<DashboardAlumno>("/api/dashboard/alumno");
+export function getDashboardAlumno(periodo?: string): Promise<DashboardAlumno> {
+  const query = periodo ? `?periodo=${encodeURIComponent(periodo)}` : "";
+  return api<DashboardAlumno>(`/api/dashboard/alumno${query}`);
 }
 
 export function getDashboardProfesor(): Promise<DashboardProfesor> {

@@ -1,6 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 import bcrypt from "bcryptjs";
+import { MATERIAL_DEMO } from "./material-demo";
 
 const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL! });
 const prisma = new PrismaClient({ adapter });
@@ -14,7 +15,12 @@ async function limpiar(): Promise<void> {
     prisma.conversacionMiembro.deleteMany(),
     prisma.conversacion.deleteMany(),
     prisma.mensajeBroadcast.deleteMany(),
+    // Dependen de usuarios, materias y contenidos (RESTRICT): van antes que ellos.
+    prisma.intentoSimulacro.deleteMany(),
+    prisma.accesoContenido.deleteMany(),
     prisma.planningClase.deleteMany(),
+    // Conversaciones del asistente docente (sus mensajes se borran en cascada).
+    prisma.sesionAsistenteDocente.deleteMany(),
     prisma.institution.deleteMany(),
     prisma.notificacion.deleteMany(),
     prisma.alertaRiesgoAcademico.deleteMany(),
@@ -32,6 +38,7 @@ async function limpiar(): Promise<void> {
     prisma.claveMatriculacion.deleteMany(),
     prisma.asistencia.deleteMany(),
     prisma.nota.deleteMany(),
+    prisma.categoriaNota.deleteMany(),
     prisma.sesion.deleteMany(),
     prisma.materiaProfesor.deleteMany(),
     prisma.materia.deleteMany(),
@@ -133,12 +140,16 @@ async function main(): Promise<void> {
     });
 
     // Contenidos
+    // Material real de estudio. `rag_indexado` queda en false: lo indexa de verdad
+    // `npm run demo:reset` (o `npm run rag:reindex`) a traves del ai-service.
     await prisma.contenido.createMany({
-      data: [
-        { seccion_id: seccionTeorica.id, tipo: "TEXTO", titulo: `Introducción a ${def.nombre}`, texto_contenido: `Material teórico de ${def.nombre}: fundamentos y conceptos principales.`, rag_indexado: true },
-        { seccion_id: seccionTeorica.id, tipo: "TEXTO", titulo: `Guía de ${def.nombre}`, texto_contenido: `Guía de estudio de ${def.nombre}: unidades, bibliografía y criterios de aprobación. El material completo se publica en clase o por el aula virtual.`, rag_indexado: true },
-        { seccion_id: seccionPractica.id, tipo: "TEXTO", titulo: `Ejercicios prácticos de ${def.nombre}`, texto_contenido: `Banco de ejercicios para resolver en clase y en casa.`, rag_indexado: true },
-      ],
+      data: (MATERIAL_DEMO[def.nombre] ?? []).map((c) => ({
+        seccion_id: c.seccion === "teoria" ? seccionTeorica.id : seccionPractica.id,
+        tipo: "TEXTO" as const,
+        titulo: c.titulo,
+        texto_contenido: c.texto,
+        rag_indexado: false,
+      })),
     });
 
     // Rúbrica
@@ -209,19 +220,34 @@ async function main(): Promise<void> {
 
     // Notas y asistencias por alumno por materia
     const periodos = ["2026-1", "2026-2"];
+    // Categorias de calificacion de la materia: la nota final es el promedio ponderado.
+    const [catTp, catParcial, catFinal] = await Promise.all(
+      [
+        { nombre: "Trabajos prácticos", peso: 30, orden: 0 },
+        { nombre: "Parcial", peso: 40, orden: 1 },
+        { nombre: "Final", peso: 30, orden: 2 },
+      ].map((c) => prisma.categoriaNota.create({ data: { materia_id: materia.id, ...c } }))
+    );
     for (let a = 0; a < alumnos.length; a++) {
       const alumno = alumnos[a];
       const base = 0.6 + (((a * 7 + m * 3 + 5) % 40) / 100); // 0.60..0.99
 
-      for (const periodo of periodos) {
+      const notasDelAlumno = [
+        { periodo: periodos[0], evaluacion: "TP 1", categoria_id: catTp.id, delta: 0.3 },
+        { periodo: periodos[0], evaluacion: "Parcial 1", categoria_id: catParcial.id, delta: 0 },
+        { periodo: periodos[1], evaluacion: "Final", categoria_id: catFinal.id, delta: -0.2 },
+      ];
+      for (const n of notasDelAlumno) {
         await prisma.nota.create({
           data: {
             alumno_id: alumno.id,
             materia_id: materia.id,
             profesor_id: def.profe.perfil.id,
-            periodo,
-            calificacion: Math.round(base * 10 * 100) / 100,
-            observaciones: `Nota ${periodo} de ${def.nombre}`,
+            periodo: n.periodo,
+            evaluacion: n.evaluacion,
+            categoria_id: n.categoria_id,
+            calificacion: Math.min(10, Math.max(1, Math.round((base * 10 + n.delta) * 100) / 100)),
+            observaciones: `${n.evaluacion} de ${def.nombre}`,
           },
         });
       }

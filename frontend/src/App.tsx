@@ -5,6 +5,8 @@ import { ProtectedRoute } from "./router/ProtectedRoute";
 import { DEFAULT_PATH_BY_ROLE } from "./router/navConfig";
 import { AppShell } from "./components/layout/AppShell";
 import { LoginPage } from "./pages/LoginPage";
+import { ForgotPasswordPage } from "./pages/ForgotPasswordPage";
+import { ResetPasswordPage } from "./pages/ResetPasswordPage";
 import { StudentDashboardPage } from "./pages/student/StudentDashboardPage";
 import { StudentCoursesPage } from "./pages/student/StudentCoursesPage";
 import { StudentCourseDetailPage } from "./pages/student/StudentCourseDetailPage";
@@ -12,6 +14,7 @@ import { StudentAssignmentsPage } from "./pages/student/StudentAssignmentsPage";
 import { StudentProgressPage } from "./pages/student/StudentProgressPage";
 import { StudentProfilePage } from "./pages/student/StudentProfilePage";
 import { StudentEnrollPage } from "./pages/student/StudentEnrollPage";
+import { StudentMessagesPage } from "./pages/student/StudentMessagesPage";
 import { TeacherDashboardPage } from "./pages/teacher/TeacherDashboardPage";
 import { TeacherCoursesPage } from "./pages/teacher/TeacherCoursesPage";
 import { TeacherStudentsPage } from "./pages/teacher/TeacherStudentsPage";
@@ -25,6 +28,7 @@ import { TeacherActivitiesPage } from "./pages/teacher/TeacherActivitiesPage";
 import { TeacherMessagesPage } from "./pages/teacher/TeacherMessagesPage";
 import { TeacherContentPage } from "./pages/teacher/TeacherContentPage";
 import { TeacherProfilePage } from "./pages/teacher/TeacherProfilePage";
+import { TeacherStudentProfilePage } from "./pages/teacher/TeacherStudentProfilePage";
 import { AdminDashboardPage } from "./pages/admin/AdminDashboardPage";
 import { AdminMateriasPage } from "./pages/admin/AdminMateriasPage";
 import { AdminClavesPage } from "./pages/admin/AdminClavesPage";
@@ -44,6 +48,9 @@ export function App(): React.ReactElement {
   return (
     <Routes>
       <Route path="/login" element={user ? <Navigate to={DEFAULT_PATH_BY_ROLE[user.role]} replace /> : <LoginPage />} />
+
+      <Route path="/recuperar" element={user ? <Navigate to={DEFAULT_PATH_BY_ROLE[user.role]} replace /> : <ForgotPasswordPage />} />
+      <Route path="/restablecer" element={<ResetPasswordPage />} />
 
       {/* Alumno */}
       <Route
@@ -107,6 +114,16 @@ export function App(): React.ReactElement {
         }
       />
       <Route
+        path="/student/messages"
+        element={
+          <ProtectedRoute allow="ALUMNO">
+            <Shell title="Mensajes">
+              <StudentMessagesPage />
+            </Shell>
+          </ProtectedRoute>
+        }
+      />
+      <Route
         path="/student/profile"
         element={
           <ProtectedRoute allow="ALUMNO">
@@ -149,11 +166,31 @@ export function App(): React.ReactElement {
         }
       />
       <Route
+        path="/teacher/students/:alumnoId"
+        element={
+          <ProtectedRoute allow="PROFESOR">
+            <Shell title="Perfil del alumno">
+              <TeacherStudentProfilePage />
+            </Shell>
+          </ProtectedRoute>
+        }
+      />
+      <Route
         path="/teacher/grades"
         element={
           <ProtectedRoute allow="PROFESOR">
             <Shell title="Calificaciones">
               <TeacherGradesPage />
+            </Shell>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/teacher/activities/grades"
+        element={
+          <ProtectedRoute allow="PROFESOR">
+            <Shell title="Calificaciones">
+              <TeacherGradesPage area="evaluaciones" />
             </Shell>
           </ProtectedRoute>
         }
@@ -296,7 +333,7 @@ export function App(): React.ReactElement {
         path="/admin/licencias"
         element={
           <ProtectedRoute allow="ADMIN">
-            <Shell title="Licencias">
+            <Shell title="Licencia">
               <AdminLicenciasPage />
             </Shell>
           </ProtectedRoute>

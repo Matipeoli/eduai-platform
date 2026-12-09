@@ -1,10 +1,17 @@
 import React, { useState } from "react";
 import { useAdminProfessors } from "../../hooks/useAdminUsers";
-import { useAdminSubjects, useAssignAdminProfessor, useSaveAdminSubject } from "../../hooks/useAdminSubjects";
+import {
+  useAdminSubjects,
+  useAssignAdminProfessor,
+  useSaveAdminSubject,
+  useUnassignAdminProfessor,
+} from "../../hooks/useAdminSubjects";
 import { Card, CardHeader } from "../../components/ui/Card";
 import { TableWrap, Table, Thead, Th, Td } from "../../components/ui/Table";
 import { Tag, type TagColor } from "../../components/ui/Tag";
 import { Button } from "../../components/ui/Button";
+import { ApiError, apiErrorMessage } from "../../services/api";
+import { EnrolledStudentsPanel } from "../../components/admin/EnrolledStudentsPanel";
 import type { SubjectStatus } from "../../types/domain";
 
 const STATUS_COLOR: Record<SubjectStatus, TagColor> = { Activa: "green", Pendiente: "amber", Inactiva: "gray" };
@@ -23,9 +30,11 @@ export function AdminMateriasPage(): React.ReactElement {
   const { data: professors } = useAdminProfessors();
   const save = useSaveAdminSubject();
   const assign = useAssignAdminProfessor();
+  const unassign = useUnassignAdminProfessor();
 
   const [form, setForm] = useState(EMPTY_FORM);
   const [message, setMessage] = useState("");
+  const [alumnosDe, setAlumnosDe] = useState<{ id: string; nombre: string } | null>(null);
 
   const handleSave = (): void => {
     if (!form.nombre.trim() || !form.nivelEducativo.trim()) {
@@ -43,11 +52,41 @@ export function AdminMateriasPage(): React.ReactElement {
       {
         onSuccess: (materia) => {
           if (form.profesorId) {
-            assign.mutate({ materiaId: materia.id, profesorId: form.profesorId });
+            assign.mutate(
+              { materiaId: materia.id, profesorId: form.profesorId },
+              {
+                // El docente elegido puede ser el que ya tenia la materia: no es un error para quien edita.
+                onError: (e) => {
+                  if (!(e instanceof ApiError && e.status === 409)) {
+                    setMessage(apiErrorMessage(e, "La materia se guardó, pero no se pudo asignar el docente."));
+                  }
+                },
+              }
+            );
           }
-          setMessage(form.id ? `✅ "${form.nombre}" actualizada correctamente.` : `✅ Materia "${form.nombre}" creada.`);
+          setMessage(form.id ? `Materia "${form.nombre}" actualizada correctamente.` : `Materia "${form.nombre}" creada correctamente.`);
           setForm(EMPTY_FORM);
         },
+        onError: (err: unknown) => {
+          setMessage(apiErrorMessage(err, "No se pudo guardar la materia."));
+        },
+      }
+    );
+  };
+
+  const handleUnassign = (materiaId: string, materiaNombre: string, profesorId: string, profesorNombre: string): void => {
+    if (
+      !window.confirm(
+        `¿Quitar a ${profesorNombre} de ${materiaNombre}? Pierde el acceso a la materia; su usuario y su historial se conservan y se le avisa.`
+      )
+    ) {
+      return;
+    }
+    unassign.mutate(
+      { materiaId, profesorId },
+      {
+        onSuccess: () => setMessage(`${profesorNombre} ya no está asignado a "${materiaNombre}".`),
+        onError: (e) => setMessage(apiErrorMessage(e, "No se pudo quitar al docente de la materia.")),
       }
     );
   };
@@ -57,8 +96,8 @@ export function AdminMateriasPage(): React.ReactElement {
     setForm({
       id,
       nombre,
-      nivelEducativo: existing?.estado === "Pendiente" ? "" : form.nivelEducativo,
-      descripcion: "",
+      nivelEducativo: existing?.nivelEducativo ?? "",
+      descripcion: existing?.descripcion ?? "",
       activa: estado === "Activa",
       profesorId: "",
     });
@@ -89,15 +128,41 @@ export function AdminMateriasPage(): React.ReactElement {
                 {(subjects ?? []).map((s) => (
                   <tr key={s.id} className="hover:bg-surface-2">
                     <Td className="font-semibold text-text-1">{s.nombre}</Td>
-                    <Td className="text-xs">{s.profesor || "— Sin asignar —"}</Td>
+                    <Td className="text-xs">
+                      {s.profesores.length === 0 ? (
+                        "— Sin asignar —"
+                      ) : (
+                        <ul className="flex flex-col gap-1 min-w-[150px]">
+                          {s.profesores.map((p) => (
+                            <li key={p.profesorId} className="flex items-center justify-between gap-3">
+                              <span className="truncate" title={p.nombre}>{p.nombre}</span>
+                              <button
+                                type="button"
+                                aria-label={`Quitar a ${p.nombre} de ${s.nombre}`}
+                                disabled={unassign.isPending}
+                                onClick={() => handleUnassign(s.id, s.nombre, p.profesorId, p.nombre)}
+                                className="shrink-0 w-[52px] text-right text-[11px] font-semibold text-red-600 hover:underline disabled:opacity-50"
+                              >
+                                Quitar
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </Td>
                     <Td className="text-xs">{s.alumnos}</Td>
                     <Td>
                       <Tag color={STATUS_COLOR[s.estado]}>{s.estado}</Tag>
                     </Td>
                     <Td>
-                      <Button variant="ghost" size="sm" onClick={() => loadForEdit(s.id, s.nombre, s.estado)}>
-                        Editar
-                      </Button>
+                      <div className="flex gap-1.5">
+                        <Button variant="ghost" size="sm" onClick={() => loadForEdit(s.id, s.nombre, s.estado)}>
+                          Editar
+                        </Button>
+                        <Button variant="ghost" size="sm" onClick={() => setAlumnosDe({ id: s.id, nombre: s.nombre })}>
+                          Alumnos
+                        </Button>
+                      </div>
                     </Td>
                   </tr>
                 ))}
@@ -111,6 +176,15 @@ export function AdminMateriasPage(): React.ReactElement {
               </tbody>
             </Table>
           </TableWrap>
+
+          {alumnosDe && (
+            <EnrolledStudentsPanel
+              key={alumnosDe.id}
+              materiaId={alumnosDe.id}
+              materiaNombre={alumnosDe.nombre}
+              onClose={() => setAlumnosDe(null)}
+            />
+          )}
         </div>
 
         <Card>

@@ -74,6 +74,37 @@ class ExamResponse(BaseModel):
     preguntas: list[ExamQuestion]
 
 
+class ExamAnswerItem(BaseModel):
+    """Una pregunta del simulacro con lo que respondió el alumno (CU-A11)."""
+
+    tipo: Literal["multiple_choice", "desarrollo"]
+    enunciado: str = Field(..., min_length=1)
+    opciones: list[str] = Field(default_factory=list)
+    respuesta_modelo: str = ""
+    respuesta_alumno: str = ""
+
+
+class CorrectExamRequest(BaseModel):
+    subject_id: str = Field(..., min_length=1)
+    titulo: str = ""
+    items: list[ExamAnswerItem] = Field(..., min_length=1, max_length=20)
+    # Texto de un material de la materia que el alumno eligio como referencia (respuestas externas).
+    material_referencia: str = Field(default="", max_length=8000)
+
+
+class ExamItemResult(BaseModel):
+    indice: int
+    veredicto: Literal["correcta", "parcial", "incorrecta", "sin_responder"]
+    puntaje: float = Field(..., ge=0.0, le=1.0)
+    feedback: str
+
+
+class CorrectExamResponse(BaseModel):
+    resultados: list[ExamItemResult]
+    # true si alguna pregunta sin respuesta modelo se corrigio sin encontrar material de la materia.
+    material_limitado: bool = False
+
+
 class IndexMaterialRequest(BaseModel):
     subject_id: str = Field(..., min_length=1)
     material_id: str = Field(..., min_length=1)
@@ -89,6 +120,7 @@ class IndexMaterialResponse(BaseModel):
 class MaterialRequest(BaseModel):
     subject_id: str = Field(..., min_length=1)
     prompt: str = Field(..., min_length=1, max_length=4000)
+    material_ids: list[str] = Field(default_factory=list)
     material_titles: dict[str, str] = Field(default_factory=dict)
 
 
@@ -97,12 +129,21 @@ class MaterialResponse(BaseModel):
     sources: list[Source] = Field(default_factory=list)
 
 
+class NivelDesempeno(BaseModel):
+    """Un nivel de la rubrica (Excelente, Bueno...); `puntaje` es el % del peso que se obtiene."""
+
+    nombre: str = Field(..., min_length=1, max_length=40)
+    puntaje: float = Field(..., ge=0.0, le=100.0)
+
+
 class CriterioRubrica(BaseModel):
     nombre: str = Field(..., min_length=1)
     peso: float = Field(..., ge=0.0, le=100.0)
     # Lo que el docente espera encontrar en la entrega. Sin esto la rubrica
     # solo dice cuanto pesa cada criterio y el modelo corrige a ciegas.
     esperado: str = Field("", description="Contenido clave esperado para el criterio")
+    # CU-P04: que se ve en la entrega para cada nivel (clave = nombre del nivel). Opcional.
+    descriptores: dict[str, str] = Field(default_factory=dict)
 
 
 class CorrectSubmissionRequest(BaseModel):
@@ -111,11 +152,22 @@ class CorrectSubmissionRequest(BaseModel):
     consigna: str = Field(default="", max_length=10000)
     entrega: str = Field(..., min_length=1, max_length=20000)
     rubrica: list[CriterioRubrica] = Field(default_factory=list)
+    # Niveles de desempeño de la rubrica. Si vienen, la nota sale del nivel de cada criterio.
+    niveles: list[NivelDesempeno] = Field(default_factory=list)
+
+
+class DetalleCriterio(BaseModel):
+    nombre: str
+    nivel: str
+    puntaje: float | None = None
+    comentario: str = ""
 
 
 class CorrectSubmissionResponse(BaseModel):
     feedback: str
     calificacion: float
+    # Solo cuando la rubrica tiene niveles: el nivel que obtuvo cada criterio.
+    detalle_por_criterio: list[DetalleCriterio] = Field(default_factory=list)
 
 
 class DepurarPromptRequest(BaseModel):

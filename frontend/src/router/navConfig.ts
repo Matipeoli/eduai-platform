@@ -5,6 +5,8 @@ export interface NavItem {
   icon: IconKey;
   label: string;
   path: string;
+  /** Pantallas que pertenecen a este item aunque su ruta no empiece igual (mantienen el item activo). */
+  relatedPaths?: string[];
   badge?: string;
   badgeColor?: "amber" | "danger" | "green";
 }
@@ -22,9 +24,10 @@ export const NAV_BY_ROLE: Record<Role, NavSection[]> = {
       section: "Académico",
       items: [
         { icon: "dashboard", label: "Inicio", path: "/student" },
-        { icon: "courses", label: "Mis cursos", path: "/student/courses" },
+        { icon: "courses", label: "Mis materias", path: "/student/courses" },
         { icon: "assignments", label: "Entregas", path: "/student/assignments" },
         { icon: "progress", label: "Mis estadísticas", path: "/student/progress" },
+        { icon: "messages", label: "Mensajes", path: "/student/messages" },
         { icon: "licencias", label: "Inscribirse a materia", path: "/student/enroll" },
       ],
     },
@@ -39,15 +42,10 @@ export const NAV_BY_ROLE: Record<Role, NavSection[]> = {
       items: [
         { icon: "panel", label: "Inicio", path: "/teacher" },
         { icon: "courses", label: "Mis materias", path: "/teacher/courses" },
-        { icon: "students", label: "Mis estudiantes", path: "/teacher/students" },
-        { icon: "grades", label: "Calificaciones", path: "/teacher/grades" },
-        { icon: "attendance", label: "Asistencia", path: "/teacher/attendance" },
-        { icon: "planning", label: "Planificación", path: "/teacher/planning" },
-        { icon: "assignments", label: "Actividades", path: "/teacher/activities" },
-        { icon: "corrections", label: "Correcciones", path: "/teacher/corrections" },
+        { icon: "students", label: "Mis estudiantes", path: "/teacher/students", relatedPaths: ["/teacher/grades", "/teacher/attendance"] },
+        { icon: "assignments", label: "Evaluaciones", path: "/teacher/activities", relatedPaths: ["/teacher/corrections", "/teacher/activities/grades"] },
         { icon: "analytics", label: "Analytics", path: "/teacher/analytics" },
         { icon: "ai", label: "Asistente IA", path: "/teacher/ai" },
-        { icon: "content", label: "Contenidos", path: "/teacher/content" },
         { icon: "messages", label: "Mensajes", path: "/teacher/messages" },
       ],
     },
@@ -64,7 +62,7 @@ export const NAV_BY_ROLE: Record<Role, NavSection[]> = {
         { icon: "materias", label: "Materias", path: "/admin/materias" },
         { icon: "licencias", label: "Claves de Matriculación", path: "/admin/claves" },
         { icon: "usuarios", label: "Usuarios", path: "/admin/usuarios" },
-        { icon: "licencias", label: "Licencias", path: "/admin/licencias" },
+        { icon: "licencias", label: "Licencia", path: "/admin/licencias" },
         { icon: "reports", label: "Reportes", path: "/admin/reports" },
       ],
     },

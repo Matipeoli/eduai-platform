@@ -21,7 +21,7 @@ class FakeEmbeddings:
 
 
 class FakeRetrieval:
-    async def search(self, subject_id, embedding, top_k=5):
+    async def search(self, subject_id, embedding, top_k=5, min_score=None, material_ids=None):
         return [
             {
                 "material_id": "mat-1",
@@ -37,6 +37,18 @@ class FakeRetrieval:
     async def delete_material(self, subject_id, material_id):
         return None
 
+    async def count_chunks(self, subject_id):
+        return 7
+
+    async def list_subjects(self):
+        return [
+            {"subject_id": "redes", "fragmentos": 7},
+            {"subject_id": "materia-borrada", "fragmentos": 71},
+        ]
+
+    async def delete_subject(self, subject_id):
+        self.materias_borradas = [*getattr(self, "materias_borradas", []), subject_id]
+
 
 class FakeCorreccionLLM:
     async def generate(self, system_instruction, messages, temperature=None, max_tokens=None):
@@ -44,6 +56,25 @@ class FakeCorreccionLLM:
             '{"feedback": "Buen trabajo.\\n- Criterio 1: logrado.", '
             '"calificacion": 8.5, "detalle_por_criterio": '
             '[{"nombre": "Criterio 1", "puntaje": 8.5, "comentario": "ok"}]}'
+        )
+
+
+class FakeExamenCorreccionLLM:
+    """Devuelve una correccion fija para las preguntas de desarrollo recibidas."""
+
+    def __init__(self, respuesta: str | None = None):
+        self.respuesta = respuesta
+        self.llamadas = 0
+        self.ultimo_mensaje = ""
+
+    async def generate(self, system_instruction, messages, temperature=None, max_tokens=None):
+        self.llamadas += 1
+        self.ultimo_mensaje = messages[-1]["content"]
+        if self.respuesta is not None:
+            return self.respuesta
+        return (
+            '{"resultados": [{"indice": 1, "veredicto": "parcial", "puntaje": 0.5, '
+            '"feedback": "Mencionas la idea central pero falta el ejemplo."}]}'
         )
 
 

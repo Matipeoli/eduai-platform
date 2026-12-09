@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DeleteObjectCommand, GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
@@ -67,7 +68,8 @@ function sanitizarBase(original: string): string {
     .replace(/[^a-zA-Z0-9._-]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 80);
-  return `${base || "archivo"}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}${ext}`;
+  // /uploads es público: el sufijo aleatorio criptográfico (128 bits) evita que se adivinen URLs.
+  return `${base || "archivo"}-${randomBytes(16).toString("hex")}${ext}`;
 }
 
 function formatoDe(nombre: string): string {
@@ -122,6 +124,25 @@ export async function eliminarArchivo(url: string | null): Promise<void> {
   const ruta = path.join(UPLOADS_DIR, path.basename(url));
   if (ruta.startsWith(UPLOADS_DIR)) {
     fs.unlink(ruta, () => {});
+  }
+}
+
+/**
+ * CU-A02 (5A): dice si un archivo guardado todavia se puede servir. `true`/`false` solo cuando se puede
+ * comprobar (disco local); `null` si no se sabe (almacenamiento externo o una URL ajena): ahi no se
+ * adivina, para no mostrarle al alumno un aviso falso.
+ */
+export async function archivoDisponible(url: string | null): Promise<boolean | null> {
+  if (!url || usarS3 || !url.startsWith("/uploads/")) return null;
+
+  const ruta = path.join(UPLOADS_DIR, path.basename(url));
+  if (!ruta.startsWith(UPLOADS_DIR)) return null;
+
+  try {
+    await fs.promises.access(ruta, fs.constants.R_OK);
+    return true;
+  } catch {
+    return false;
   }
 }
 

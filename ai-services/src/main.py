@@ -1,7 +1,8 @@
+import hmac
 from contextlib import asynccontextmanager
 
 import structlog
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Header, HTTPException
 
 from src.config.settings import settings
 from src.routers import rag_router, tutor_router
@@ -13,6 +14,7 @@ from src.services.llm_service import LLMService
 from src.services.vector_store import build_retrieval_service
 from src.use_cases.ask_tutor import AskTutorUseCase
 from src.use_cases.correct_submission import CorreccionEntregaUseCase
+from src.use_cases.corregir_simulacro import CorregirSimulacroUseCase
 from src.use_cases.depurar_prompt import DepurarPromptUseCase
 from src.use_cases.examen import GenerarExamenUseCase
 from src.use_cases.generar_material import GenerarMaterialUseCase
@@ -29,10 +31,20 @@ structlog.configure(
 )
 
 
+def verificar_token_interno(x_internal_token: str | None = Header(default=None)) -> None:
+    """Solo el backend puede usar el servicio: evita que terceros consuman la cuota del LLM."""
+    esperado = settings.ai_service_token
+    if not esperado:
+        return
+    if not x_internal_token or not hmac.compare_digest(x_internal_token, esperado):
+        raise HTTPException(status_code=401, detail="No autorizado")
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="EduAI AI Service", version="1.0.0", lifespan=lifespan)
-    app.include_router(tutor_router.router)
-    app.include_router(rag_router.router)
+    protegido = [Depends(verificar_token_interno)]
+    app.include_router(tutor_router.router, dependencies=protegido)
+    app.include_router(rag_router.router, dependencies=protegido)
     return app
 
 
@@ -58,6 +70,7 @@ async def lifespan(app: FastAPI):
     app.state.examen_use_case = GenerarExamenUseCase(llm, embeddings, retrieval)
     app.state.generar_material_use_case = GenerarMaterialUseCase(llm, embeddings, retrieval)
     app.state.correccion_use_case = CorreccionEntregaUseCase(llm, embeddings, retrieval)
+    app.state.corregir_simulacro_use_case = CorregirSimulacroUseCase(llm, embeddings, retrieval)
     app.state.depurar_prompt_use_case = DepurarPromptUseCase()
 
     yield

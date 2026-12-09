@@ -1,8 +1,15 @@
 import bcrypt from "bcryptjs";
 import type { TipoProfesor } from "@prisma/client";
 import { renderReportePdf } from "./reportsPdf";
+import { armarCsv } from "../../utils/csv";
+import { reportesAdmin as consultarReportes, type FiltrosReporte, type Reporte } from "./admin.reportes";
 import { prisma } from "../../config/prisma";
+import { permitirAcceso, revocarAcceso } from "../../config/cache";
+import { logger } from "../../config/logger";
 import { AppError } from "../../middlewares/error";
+import { crearNoLeidas } from "../notificaciones/notificaciones.service";
+import { emitirTokenRecuperacionAdmin } from "../auth/recuperacion.service";
+import type { CrearNotificacionInput } from "../notificaciones/notificaciones.schemas";
 import type {
   ActualizarEstadoInput,
   ActualizarMateriaAdminInput,
@@ -12,7 +19,18 @@ import type {
   CrearUsuarioInput,
   GenerarClaveAdminInput,
 } from "./admin.schemas";
-import { generarClaveUnica } from "../materias/materias.service";
+import { exigirNombreDeMateriaLibre, exigirVencimientoFuturo, generarClaveUnica } from "../materias/materias.service";
+
+/** Aviso in-app que nunca debe tumbar la operacion administrativa que lo origina. */
+async function avisar(input: CrearNotificacionInput): Promise<void> {
+  try {
+    await crearNoLeidas(input);
+  } catch (err) {
+    logger.warn({ err, usuarioId: input.usuario_id }, "No se pudo crear la notificacion");
+  }
+}
+
+const ROL_LEGIBLE: Record<string, string> = { ALUMNO: "alumno", PROFESOR: "docente", ADMIN: "administrador" };
 
 function toUsuarioDto(u: {
   id: string;
@@ -72,7 +90,9 @@ export async function listarUsuarios(page: number, pageSize: number, rol?: strin
 }
 
 export async function crearUsuario(input: CrearUsuarioInput) {
-  const existe = await prisma.usuario.findUnique({ where: { email: input.email } });
+  const existe = await prisma.usuario.findFirst({
+    where: { email: { equals: input.email, mode: "insensitive" } },
+  });
 
   if (existe) {
     throw new AppError(409, "Ya existe una cuenta con ese email");
@@ -97,7 +117,28 @@ export async function crearUsuario(input: CrearUsuarioInput) {
     },
   });
 
+  // CU-AD03: el nuevo usuario recibe el aviso de alta dentro de la plataforma. La contraseña
+  // temporal no se guarda ni se envia en el aviso: el administrador se la entrega aparte.
+  await avisar({
+    usuario_id: usuario.id,
+    tipo: "SISTEMA",
+    titulo: "Tu cuenta fue creada",
+    mensaje: `Te dieron de alta como ${ROL_LEGIBLE[usuario.rol] ?? "usuario"}. Ingresá con tu email (${usuario.email}) y la contraseña temporal que te indicó el administrador, y cambiala desde "Mi perfil".`,
+  });
+
   return toUsuarioDto(usuario);
+}
+
+export async function emitirTokenRecuperacion(usuarioId: string) {
+  assertUuid(usuarioId, "Usuario no encontrado");
+  const usuario = await prisma.usuario.findUnique({
+    where: { id: usuarioId },
+    select: { id: true, activo: true },
+  });
+  if (!usuario || !usuario.activo) {
+    throw new AppError(404, "Usuario no encontrado");
+  }
+  return emitirTokenRecuperacionAdmin(usuario.id);
 }
 
 export async function actualizarEstado(usuarioId: string, input: ActualizarEstadoInput, solicitanteId: string) {
@@ -117,6 +158,19 @@ export async function actualizarEstado(usuarioId: string, input: ActualizarEstad
     where: { id: usuarioId },
     data: { activo: input.activo },
   });
+
+  // Dar de baja corta tambien las sesiones abiertas: sin esto el refresh token seguiria
+  // vivo hasta su vencimiento. Las sesiones revocadas no impiden que un access token ya
+  // emitido siga sirviendo, asi que tambien se inhabilita al usuario en la cache de acceso.
+  if (!input.activo) {
+    await prisma.sesion.updateMany({
+      where: { usuario_id: usuarioId, revocado: false },
+      data: { revocado: true },
+    });
+    revocarAcceso(usuarioId);
+  } else {
+    permitirAcceso(usuarioId);
+  }
 
   return toUsuarioDto(actualizado);
 }
@@ -168,7 +222,9 @@ export async function listarMaterias(page: number, pageSize: number) {
         _count: { select: { inscripciones: true, secciones: true } },
         profesores: {
           where: { activo: true },
-          select: { profesor: { select: { usuario: { select: { id: true, nombre: true, email: true } } } } },
+          select: {
+            profesor: { select: { id: true, usuario: { select: { id: true, nombre: true, email: true } } } },
+          },
         },
       },
       orderBy: { created_at: "desc" },
@@ -186,7 +242,8 @@ export async function listarMaterias(page: number, pageSize: number) {
       activa: m.activa,
       inscriptos: m._count.inscripciones,
       secciones: m._count.secciones,
-      profesores: m.profesores.map((p) => p.profesor.usuario),
+      // `profesor_id` es el id del perfil docente (el que piden asignar y quitar); `id` es el del usuario.
+      profesores: m.profesores.map((p) => ({ ...p.profesor.usuario, profesor_id: p.profesor.id })),
     })),
     total,
     page,
@@ -196,6 +253,8 @@ export async function listarMaterias(page: number, pageSize: number) {
 }
 
 export async function crearMateria(input: CrearMateriaAdminInput) {
+  await exigirNombreDeMateriaLibre(input.nombre);
+
   const materia = await prisma.materia.create({
     data: {
       nombre: input.nombre,
@@ -223,6 +282,22 @@ export async function actualizarMateria(materiaId: string, input: ActualizarMate
 
   if (!existente) {
     throw new AppError(404, "Materia no encontrada");
+  }
+
+  if (input.nombre && input.nombre.trim().toLowerCase() !== existente.nombre.trim().toLowerCase()) {
+    await exigirNombreDeMateriaLibre(input.nombre, materiaId);
+  }
+
+  // CU-AD01 (A3.1): una materia con alumnos inscriptos no se da de baja.
+  if (input.activa === false && existente.activa) {
+    const inscriptos = await prisma.inscripcion.count({ where: { materia_id: materiaId } });
+
+    if (inscriptos > 0) {
+      throw new AppError(
+        409,
+        `No se puede desactivar la materia: tiene ${inscriptos} ${inscriptos === 1 ? "alumno inscripto" : "alumnos inscriptos"}. Desmatricularlos antes de darla de baja`
+      );
+    }
   }
 
   const materia = await prisma.materia.update({
@@ -262,6 +337,19 @@ export async function asignarProfesor(materiaId: string, input: AsignarProfesorI
     throw new AppError(404, "Profesor no encontrado");
   }
 
+  const previa = await prisma.materiaProfesor.findUnique({
+    where: { materia_id_profesor_id: { materia_id: materiaId, profesor_id: input.profesor_id } },
+  });
+
+  // CU-AD02 (E1): no se duplica una asignacion vigente.
+  if (input.activo && previa?.activo) {
+    throw new AppError(409, "El profesor ya se encuentra asignado a esta materia");
+  }
+
+  if (!input.activo && !previa?.activo) {
+    throw new AppError(409, "El profesor no se encuentra asignado a esta materia");
+  }
+
   const asignacion = await prisma.materiaProfesor.upsert({
     where: {
       materia_id_profesor_id: { materia_id: materiaId, profesor_id: input.profesor_id },
@@ -270,11 +358,41 @@ export async function asignarProfesor(materiaId: string, input: AsignarProfesorI
     create: { materia_id: materiaId, profesor_id: input.profesor_id, activo: input.activo },
   });
 
+  await avisar({
+    usuario_id: profesor.usuario_id,
+    tipo: "SISTEMA",
+    titulo: input.activo ? "Nueva materia asignada" : "Materia desasignada",
+    mensaje: input.activo
+      ? `Te asignaron la materia "${materia.nombre}". Ya podés gestionar su contenido y sus alumnos.`
+      : `Ya no estás asignado a la materia "${materia.nombre}" y perdiste el acceso a su gestión.`,
+    referencia_tipo: "materia",
+    referencia_id: materiaId,
+  });
+
   return {
     materia_id: materiaId,
     profesor_id: input.profesor_id,
     activo: asignacion.activo,
   };
+}
+
+/**
+ * CU-AD02: quita a un docente de una materia sin tocar su usuario ni nada de lo que hizo
+ * (actividades, rubricas, notas y entregas se conservan; solo pierde el acceso).
+ */
+export async function desasignarProfesor(materiaId: string, profesorId: string) {
+  assertUuid(materiaId, "Materia no encontrada");
+  assertUuid(profesorId, "Profesor no encontrado");
+
+  const previa = await prisma.materiaProfesor.findUnique({
+    where: { materia_id_profesor_id: { materia_id: materiaId, profesor_id: profesorId } },
+  });
+
+  if (!previa?.activo) {
+    throw new AppError(404, "El profesor no está asignado a esta materia");
+  }
+
+  return asignarProfesor(materiaId, { profesor_id: profesorId, activo: false });
 }
 
 function toClaveDto(clave: {
@@ -331,6 +449,8 @@ export async function generarClaveAdmin(input: GenerarClaveAdminInput) {
     throw new AppError(400, "La materia no está activa");
   }
 
+  exigirVencimientoFuturo(input.vencimiento);
+
   const clave = await prisma.claveMatriculacion.create({
     data: {
       materia_id: input.materia_id,
@@ -363,166 +483,17 @@ export async function revocarClaveAdmin(claveId: string) {
   return toClaveDto(clave);
 }
 
-interface StatItem {
-  label: string;
-  value: string;
-}
+export type { Reporte, FiltrosReporte } from "./admin.reportes";
 
-interface Reporte {
-  type: string;
-  title: string;
-  description: string;
-  headline: string;
-  stats: StatItem[];
-  footnote: string;
-}
-
-const REPORTES_METADATA: { type: string; title: string; description: string }[] = [
-  { type: "asistencia", title: "📊 Asistencia general", description: "Asistencia promedio por materia y período" },
-  { type: "notas", title: "📈 Notas y rendimiento", description: "Promedio global y distribución de calificaciones" },
-  { type: "tutor", title: "🤖 Uso Tutor IA", description: "Consultas, materias más consultadas y sesiones activas" },
-  { type: "retencion", title: "👥 Retención de alumnos", description: "Alumnos activos, inscriptos y en riesgo" },
-  { type: "mau", title: "🔑 Consumo MAU", description: "Alumnos activos e inscripciones por período" },
-  { type: "ejecutivo", title: "📋 Resumen ejecutivo", description: "Informe completo para dirección institucional" },
-];
-
-export async function reportesAdmin() {
-  const [usuarios, inscripcionesCount, materiasCount, notas, asistencia, sesionesCount, mensajesCount, alertas, claves, sesionesTop] =
-    await Promise.all([
-      prisma.usuario.groupBy({ by: ["rol"], _count: { _all: true } }),
-      prisma.inscripcion.count(),
-      prisma.materia.count(),
-      prisma.nota.findMany({
-        select: { calificacion: true, materia_id: true },
-      }),
-      prisma.asistencia.groupBy({ by: ["estado"], _count: { _all: true } }),
-      prisma.sesionIA.count(),
-      prisma.mensajeIA.count(),
-      prisma.alertaRiesgoAcademico.groupBy({ by: ["nivel_severidad"], where: { activa: true }, _count: { _all: true } }),
-      prisma.claveMatriculacion.aggregate({ _sum: { usos_actuales: true } }),
-      prisma.sesionIA.groupBy({ by: ["materia_id"], _count: { _all: true }, orderBy: { _count: { materia_id: "desc" } }, take: 5 }),
-    ]);
-
-  const contarRol = (rol: string) => usuarios.find((u) => u.rol === rol)?._count._all ?? 0;
-  const alumnos = contarRol("ALUMNO");
-  const docentes = contarRol("PROFESOR");
-
-  const notasCount = notas.length;
-  const promedioGlobal = notasCount > 0 ? notas.reduce((a, b) => a + b.calificacion.toNumber(), 0) / notasCount : 0;
-  const aprobadas = notas.filter((n) => n.calificacion.toNumber() >= 6).length;
-  const tasaAprobacion = notasCount > 0 ? Math.round((aprobadas / notasCount) * 100) : 0;
-
-  const sumaAsistencia = asistencia.reduce((a, b) => a + b._count._all, 0);
-  const presentes = asistencia.filter((a) => a.estado === "PRESENTE" || a.estado === "JUSTIFICADO").reduce((a, b) => a + b._count._all, 0);
-  const ausentes = asistencia.filter((a) => a.estado === "AUSENTE").reduce((a, b) => a + b._count._all, 0);
-  const tardanzas = asistencia.filter((a) => a.estado === "TARDANZA").reduce((a, b) => a + b._count._all, 0);
-  const tasaAsistencia = sumaAsistencia > 0 ? Math.round((presentes / sumaAsistencia) * 100) : 0;
-
-  const topMaterias = await prisma.materia.findMany({
-    where: { id: { in: sesionesTop.map((s) => s.materia_id) } },
-    select: { id: true, nombre: true },
+/** Los reportes usan la misma retencion mensual que «Metricas de exito»: una sola definicion. */
+export async function reportesAdmin(filtros: FiltrosReporte = {}) {
+  return consultarReportes(filtros, async () => {
+    const m = await metricasDeExito();
+    return { valor: m.retencion_mensual.valor, detalle: m.retencion_mensual.detalle };
   });
-  const nombreMateria = new Map(topMaterias.map((m) => [m.id, m.nombre]));
-
-  const alumnosInscriptos = await prisma.inscripcion.groupBy({ by: ["alumno_id"], _count: { _all: true } });
-  const tasaRetencion = alumnos > 0 ? Math.round((alumnosInscriptos.length / alumnos) * 100) : 0;
-
-  const alertasCount = alertas.reduce((a, b) => a + b._count._all, 0);
-  const alertasAlta = alertas.find((x) => x.nivel_severidad === "ALTA")?._count._all ?? 0;
-  const usosClaves = claves._sum.usos_actuales ?? 0;
-
-  const reports: Record<string, Reporte> = {
-    asistencia: {
-      type: "asistencia",
-      title: "📊 Asistencia general",
-      description: "Asistencia promedio por materia y período",
-      headline: `${tasaAsistencia}% de asistencia`,
-      stats: [
-        { label: "Registros totales", value: String(sumaAsistencia) },
-        { label: "Presentes", value: String(presentes) },
-        { label: "Ausencias", value: String(ausentes) },
-        { label: "Tardanzas", value: String(tardanzas) },
-      ],
-      footnote: "Sobre la totalidad de asistencias registradas en el sistema.",
-    },
-    notas: {
-      type: "notas",
-      title: "📈 Notas y rendimiento",
-      description: "Promedio global y distribución de calificaciones",
-      headline: `Promedio ${promedioGlobal.toFixed(2)}`,
-      stats: [
-        { label: "Calificaciones cargadas", value: String(notasCount) },
-        { label: "Aprobadas (≥6)", value: `${aprobadas} (${tasaAprobacion}%)` },
-        { label: "Docentes", value: String(docentes) },
-      ],
-      footnote: `Tasa de aprobación del ${tasaAprobacion}% sobre las notas registradas.`,
-    },
-    tutor: {
-      type: "tutor",
-      title: "🤖 Uso Tutor IA",
-      description: "Consultas, materias más consultadas y sesiones activas",
-      headline: `${sesionesCount} sesiones de tutor`,
-      stats: [
-        { label: "Sesiones IA", value: String(sesionesCount) },
-        { label: "Mensajes intercambiados", value: String(mensajesCount) },
-        ...sesionesTop.slice(0, 3).map((s) => ({
-          label: nombreMateria.get(s.materia_id) ?? "Materia",
-          value: `${s._count._all} consultas`,
-        })),
-      ],
-      footnote: "Top de materias por cantidad de sesiones del tutor.",
-    },
-    retencion: {
-      type: "retencion",
-      title: "👥 Retención de alumnos",
-      description: "Alumnos activos, inscriptos y en riesgo",
-      headline: `${tasaRetencion}% de retención`,
-      stats: [
-        { label: "Alumnos registrados", value: String(alumnos) },
-        { label: "Alumnos inscriptos a ≥1 materia", value: String(alumnosInscriptos.length) },
-        { label: "Alertas académicas activas", value: String(alertasCount) },
-        { label: "Alertas de severidad ALTA", value: String(alertasAlta) },
-      ],
-      footnote: "La retención mide alumnos con al menos una inscripción activa.",
-    },
-    mau: {
-      type: "mau",
-      title: "🔑 Consumo MAU",
-      description: "Alumnos activos e inscripciones por período",
-      headline: `${alumnosInscriptos.length} alumnos activos`,
-      stats: [
-        { label: "Alumnos con actividad", value: String(alumnosInscriptos.length) },
-        { label: "Inscripciones totales", value: String(inscripcionesCount) },
-        { label: "Materias registradas", value: String(materiasCount) },
-        { label: "Usos de claves de acceso", value: String(usosClaves) },
-      ],
-      footnote: "Alumno activo = cuenta con al menos una inscripción a materias.",
-    },
-    ejecutivo: {
-      type: "ejecutivo",
-      title: "📋 Resumen ejecutivo",
-      description: "Informe completo para dirección institucional",
-      headline: `${alumnos} alumnos · ${docentes} docentes · ${materiasCount} materias`,
-      stats: [
-        { label: "Inscripciones totales", value: String(inscripcionesCount) },
-        { label: "Asistencia promedio", value: `${tasaAsistencia}%` },
-        { label: "Promedio de notas", value: promedioGlobal.toFixed(2) },
-        { label: "Tasa de aprobación", value: `${tasaAprobacion}%` },
-        { label: "Retención de alumnos", value: `${tasaRetencion}%` },
-        { label: "Alertas activas", value: String(alertasCount) },
-      ],
-      footnote: "Datos globales de la institución al momento de la consulta.",
-    },
-  };
-
-  return REPORTES_METADATA.map((meta) => ({ ...meta, ...reports[meta.type] }));
 }
 
-function escapeCsvCell(cell: string): string {
-  return `"${cell.replace(/"/g, '""')}"`;
-}
-
-function csvFromReporte(r: Reporte): string {
+export function csvFromReporte(r: Reporte): string {
   const lines: string[][] = [
     [r.title],
     [r.description],
@@ -532,11 +503,15 @@ function csvFromReporte(r: Reporte): string {
     [],
     [r.footnote],
   ];
-  return lines.map((line) => line.map(escapeCsvCell).join(",")).join("\n");
+  return armarCsv(lines);
 }
 
-export async function exportarReporteCsv(type: string) {
-  const reportes = await reportesAdmin();
+function sufijoArchivo(filtros: FiltrosReporte): string {
+  return [filtros.periodo, filtros.materia_id ? "materia" : ""].filter(Boolean).map((s) => `-${s}`).join("");
+}
+
+export async function exportarReporteCsv(type: string, filtros: FiltrosReporte = {}) {
+  const reportes = await reportesAdmin(filtros);
   const reporte = reportes.find((r) => r.type === type);
 
   if (!reporte) {
@@ -544,13 +519,13 @@ export async function exportarReporteCsv(type: string) {
   }
 
   return {
-    filename: `reporte-${type}.csv`,
+    filename: `reporte-${type}${sufijoArchivo(filtros)}.csv`,
     csv: csvFromReporte(reporte),
   };
 }
 
-export async function exportarReportePdf(type: string) {
-  const reportes = await reportesAdmin();
+export async function exportarReportePdf(type: string, filtros: FiltrosReporte = {}) {
+  const reportes = await reportesAdmin(filtros);
   const reporte = reportes.find((r) => r.type === type);
 
   if (!reporte) {
@@ -560,47 +535,207 @@ export async function exportarReportePdf(type: string) {
   const buffer = await renderReportePdf(reporte);
 
   return {
-    filename: `reporte-${type}.pdf`,
+    filename: `reporte-${type}${sufijoArchivo(filtros)}.pdf`,
     pdf: buffer.toString("base64"),
   };
 }
 
-export async function exportarReporte(type: string, formato: "csv" | "pdf" = "csv") {
-  return formato === "pdf" ? exportarReportePdf(type) : exportarReporteCsv(type);
+export async function exportarReporte(type: string, formato: "csv" | "pdf" = "csv", filtros: FiltrosReporte = {}) {
+  return formato === "pdf" ? exportarReportePdf(type, filtros) : exportarReporteCsv(type, filtros);
 }
 
-const PLANES_LICENCIA: {
-  name: string;
-  maxMau: number;
-  range: string;
-  features: string;
-}[] = [
-  { name: "Starter", maxMau: 100, range: "≤ 100 MAU", features: "LMS + IA básico" },
-  { name: "Growth", maxMau: 500, range: "101 – 500 MAU", features: "+ Corrección + Analítica" },
-  { name: "Scale", maxMau: 2000, range: "501 – 2K MAU", features: "+ SSO + Integración" },
-  { name: "Enterprise", maxMau: Number.POSITIVE_INFINITY, range: "2K+ MAU", features: "Personalizado" },
-];
+/** Lo que incluye la licencia: es el mismo producto completo para todas las instituciones. */
+const LICENCIA_INCLUYE = [
+  "Campus virtual: materias, contenidos, actividades y calificaciones",
+  "Tutor IA con respuestas basadas en el material de la materia",
+  "Corrección asistida por IA con revisión del docente",
+  "Asistente de planificación para docentes",
+  "Analítica académica y alertas de riesgo",
+  "Reportes institucionales (CSV y PDF)",
+  "Recuperación de contraseña y administración de usuarios",
+] as const;
 
-const LIMITE_MAU = 5000;
-
+/**
+ * Licencia unica: se vende un solo producto, sin importar la cantidad de alumnos. El uso se informa
+ * pero no hay topes, planes ni cobro por alumno activo.
+ */
 export async function obtenerEstadoLicencia() {
-  const maus = await prisma.usuario.count({
-    where: { rol: "ALUMNO", activo: true },
-  });
-
-  const planActual = PLANES_LICENCIA.find((p) => maus <= p.maxMau) ?? PLANES_LICENCIA[PLANES_LICENCIA.length - 1];
-  const limite = Number.isFinite(planActual.maxMau) ? planActual.maxMau : LIMITE_MAU;
+  const [alumnos, docentes, materias] = await Promise.all([
+    prisma.usuario.count({ where: { rol: "ALUMNO", activo: true } }),
+    prisma.usuario.count({ where: { rol: "PROFESOR", activo: true } }),
+    prisma.materia.count({ where: { activa: true } }),
+  ]);
 
   return {
-    uso: {
-      current: maus,
-      limit: limite,
+    licencia: {
+      nombre: "EduAI — Licencia institucional",
+      tipo: "UNICA" as const,
+      estado: "ACTIVA" as const,
+      incluye: [...LICENCIA_INCLUYE],
     },
-    planes: PLANES_LICENCIA.map((p) => ({
-      name: p.name,
-      range: p.range,
-      features: p.features,
-      current: p.name === planActual.name,
-    })),
+    uso: { alumnos, docentes, materias },
+  };
+}
+
+/**
+ * CU-AD01 (A3.1): un alumno se desmatricula para poder dar de baja una materia. Se conserva su
+ * historial (notas, entregas, asistencia); solo pierde el acceso. Libera su lugar en la clave.
+ */
+export async function desmatricular(materiaId: string, alumnoId: string) {
+  assertUuid(materiaId, "Materia no encontrada");
+  assertUuid(alumnoId, "Alumno no encontrado");
+
+  const inscripcion = await prisma.inscripcion.findUnique({
+    where: { alumno_id_materia_id: { alumno_id: alumnoId, materia_id: materiaId } },
+    include: { materia: { select: { nombre: true } } },
+  });
+
+  if (!inscripcion) {
+    throw new AppError(404, "El alumno no esta inscripto en esta materia");
+  }
+
+  await prisma.$transaction([
+    prisma.inscripcion.delete({ where: { id: inscripcion.id } }),
+    prisma.claveMatriculacion.updateMany({
+      where: { id: inscripcion.clave_id, usos_actuales: { gt: 0 } },
+      data: { usos_actuales: { decrement: 1 } },
+    }),
+  ]);
+
+  await avisar({
+    usuario_id: alumnoId,
+    tipo: "SISTEMA",
+    titulo: "Baja de matrícula",
+    mensaje: `Fuiste desmatriculado de "${inscripcion.materia.nombre}". Ya no tenés acceso a su contenido ni al tutor IA.`,
+    referencia_tipo: "materia",
+    referencia_id: materiaId,
+  });
+
+  return { desmatriculado: true };
+}
+
+/** Desmatricula a todos los alumnos de la materia (paso previo a darla de baja). */
+export async function desmatricularTodos(materiaId: string) {
+  assertUuid(materiaId, "Materia no encontrada");
+
+  const materia = await prisma.materia.findUnique({ where: { id: materiaId } });
+
+  if (!materia) {
+    throw new AppError(404, "Materia no encontrada");
+  }
+
+  const inscripciones = await prisma.inscripcion.findMany({ where: { materia_id: materiaId } });
+
+  if (inscripciones.length === 0) {
+    return { cantidad: 0 };
+  }
+
+  const usosPorClave = new Map<string, number>();
+  for (const i of inscripciones) {
+    usosPorClave.set(i.clave_id, (usosPorClave.get(i.clave_id) ?? 0) + 1);
+  }
+
+  await prisma.$transaction([
+    prisma.inscripcion.deleteMany({ where: { materia_id: materiaId } }),
+    ...[...usosPorClave].map(([claveId, cantidad]) =>
+      prisma.claveMatriculacion.updateMany({
+        where: { id: claveId, usos_actuales: { gte: cantidad } },
+        data: { usos_actuales: { decrement: cantidad } },
+      })
+    ),
+  ]);
+
+  await Promise.all(
+    inscripciones.map((i) =>
+      avisar({
+        usuario_id: i.alumno_id,
+        tipo: "SISTEMA",
+        titulo: "Baja de matrícula",
+        mensaje: `Fuiste desmatriculado de "${materia.nombre}". Ya no tenés acceso a su contenido ni al tutor IA.`,
+        referencia_tipo: "materia",
+        referencia_id: materiaId,
+      })
+    )
+  );
+
+  return { cantidad: inscripciones.length };
+}
+
+const VENTANA_METRICAS_DIAS = 30;
+
+/** Porcentaje con un decimal; `null` cuando no hay base sobre la cual calcularlo. */
+export function porcentaje(parte: number, total: number): number | null {
+  return total > 0 ? Math.round((parte / total) * 1000) / 10 : null;
+}
+
+function evaluar(valor: number | null, objetivo: number) {
+  return { valor, objetivo, cumple: valor === null ? null : valor >= objetivo };
+}
+
+/**
+ * Metricas de exito del proyecto (Delimitacion del problema, 1.1), calculadas con datos reales:
+ *  - uso del tutor IA por alumno activo >= 40%
+ *  - actividades con feedback revisado por el alumno >= 60%
+ *  - retencion mensual de usuarios activos >= 70%
+ * La reduccion del tiempo de preparacion docente (>= 30%) sale de una encuesta, no del sistema.
+ * "Activo" = inicio sesion en la ventana de 30 dias.
+ */
+export async function metricasDeExito() {
+  const ahora = Date.now();
+  const desde = new Date(ahora - VENTANA_METRICAS_DIAS * 24 * 60 * 60 * 1000);
+  const desdeAnterior = new Date(ahora - 2 * VENTANA_METRICAS_DIAS * 24 * 60 * 60 * 1000);
+
+  const [activosAlumnos, usaronTutor, feedbackPublicado, feedbackRevisado, activosAnterior, activosActual] =
+    await Promise.all([
+      prisma.sesion.findMany({
+        where: { created_at: { gte: desde }, usuario: { rol: "ALUMNO" } },
+        select: { usuario_id: true },
+        distinct: ["usuario_id"],
+      }),
+      prisma.sesionIA.findMany({
+        where: { iniciada_en: { gte: desde }, mensajes: { some: { rol: "USER" } } },
+        select: { alumno_id: true },
+        distinct: ["alumno_id"],
+      }),
+      prisma.entrega.count({ where: { publicado: true, feedback_final: { not: null } } }),
+      prisma.entrega.count({ where: { publicado: true, feedback_final: { not: null }, feedback_revisado_alumno: true } }),
+      prisma.sesion.findMany({
+        where: { created_at: { gte: desdeAnterior, lt: desde } },
+        select: { usuario_id: true },
+        distinct: ["usuario_id"],
+      }),
+      prisma.sesion.findMany({
+        where: { created_at: { gte: desde } },
+        select: { usuario_id: true },
+        distinct: ["usuario_id"],
+      }),
+    ]);
+
+  const activos = new Set(activosAlumnos.map((s) => s.usuario_id));
+  const conTutor = usaronTutor.filter((s) => activos.has(s.alumno_id)).length;
+
+  const actuales = new Set(activosActual.map((s) => s.usuario_id));
+  const quedaron = activosAnterior.filter((s) => actuales.has(s.usuario_id)).length;
+
+  return {
+    ventana_dias: VENTANA_METRICAS_DIAS,
+    uso_tutor: {
+      ...evaluar(porcentaje(conTutor, activos.size), 40),
+      detalle: `${conTutor} de ${activos.size} alumnos activos usaron el tutor`,
+    },
+    feedback_revisado: {
+      ...evaluar(porcentaje(feedbackRevisado, feedbackPublicado), 60),
+      detalle: `${feedbackRevisado} de ${feedbackPublicado} correcciones publicadas fueron abiertas por el alumno`,
+    },
+    retencion_mensual: {
+      ...evaluar(porcentaje(quedaron, activosAnterior.length), 70),
+      detalle: `${quedaron} de ${activosAnterior.length} usuarios activos el mes anterior volvieron este mes`,
+    },
+    reduccion_tiempo_docente: {
+      valor: null,
+      objetivo: 30,
+      cumple: null,
+      detalle: "Se mide con la encuesta post-lanzamiento a docentes (no se calcula desde el sistema)",
+    },
   };
 }
